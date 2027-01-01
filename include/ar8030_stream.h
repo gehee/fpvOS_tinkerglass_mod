@@ -59,10 +59,10 @@ typedef struct {
 } ar8030_strip;
 typedef void (*ar8030_strip_cb)(const ar8030_strip *strip, const uint8_t *annexb, size_t len, void *ctx);
 
-/* When the air unit captured a picture, and how long after that it gave its last slice to the radio */
+/* When the air unit captured a picture, and how long after that its last slice came out of the encoder and went to the radio */
 typedef struct {
     uint64_t capture_us; /* by its own clock */
-    uint32_t sent_us;
+    uint32_t encoded_us, sent_us;
     int      known;
 } ar8030_air_times;
 

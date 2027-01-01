@@ -92,8 +92,12 @@ cd /path/to/tinkerglass
 
 1. **Start:** in Select Aircraft, choose **FPVOS**.
 2. **Pair, once:** with no air unit paired yet the pairing window opens by itself, for two minutes: press the air unit's pairing button.
-   Later, for another one: OK, then the air unit's side, **RADIO > Bind**.
+   One BACK cancels it.
+   Later, for another one: OK, then the air unit's side, **RADIO > Bind**, with the linked one off.
+   Several air units can be paired with the goggles: the one that is on links, with its own settings. *Paired to another receiver* on the
+   idle screen means that the one heard belongs to another receiver: Bind it, or switch it off.
 3. **Settings:** OK opens the menu.
+   BACK, with nothing open, opens the gallery: the live picture and **STATS**, whose page OK opens. Recordings are not shown in it yet.
 4. **Stop:** in the menu, the goggles' side, **SYSTEM > Exit to DJI**, with the aircraft disarmed. Or choose another aircraft in Select Aircraft.
    BACK does not end a session. DJI's own radio firmware is loaded again.
 

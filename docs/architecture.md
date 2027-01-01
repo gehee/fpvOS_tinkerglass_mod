@@ -72,12 +72,16 @@ not leave our firmware on the radio. `join` has a child of its own, the video de
   `fpvos_air_set.h`, once per start of the air unit, in place of what it had. Its power, video mode, picture and focus belong to one air unit
   (`fpvos_unit.h`): `unit` in the data directory says whose the page and the lists hold. When another one links, they are put away in `unit-<address>` and that one's
   are put in place, before anything is sent. The page is written by `tgd config set`, tinkerglass's own way, for it may have one writer only.
+- **Several air units.** Each keeps the address of the ground it was paired to, and ours is always the same, so all that were paired here find us. `pair` names
+  only the last. Without a link the modem hears any idle air unit, not just that one: it counts as linked only once its slot is ours or its video comes, and while
+  the one heard serves another ground (`foreign` in `fpvos_link.h`) we say nothing, not to be in the way of its own receiver.
 - **Pairing.** A session with the fpvOS UI begins with it while `pair` in the data directory names no air unit; the UI closes the window after two
-  minutes (`fpvos_bind.h`), and Bind, or BACK with the menu closed, does before that. `session --pair` answers any air unit in pairing mode, with the pairing flag set, until that one took us and left
+  minutes (`fpvos_bind.h`), and Bind, or one BACK whatever is open, does before that. The radio is loaded anew
+  for each of these, by the receiver itself ("Air unit away"): the screen stays ours and says "Restarting radio", and no button reaches DJI's UI meanwhile. `session --pair` answers any air unit in pairing mode, with the pairing flag set, until that one took us and left
   pairing mode; from then on as with any paired one. Air units pair on CH 15 only. Its row on the mod's page has
   to stay behind Channels (`priority`): the Select Aircraft row opens the first one. We pair with an address made from the
   goggles' chip serial (`fpvos_ground.h`), so it is the same after our files are gone; a `pair` file from before keeps its own.
-- **Screen.** With the fpvOS UI, the default: its idle screen, HUD and menu lie over DJI's UI, OK opens the menu, and SYSTEM > Exit to DJI ends the
+- **Screen.** With the fpvOS UI, the default: its idle screen, HUD and menu lie over DJI's UI, OK opens the menu, BACK the gallery (its live tile is a still from `fpvos_video_still()`, the STATS page has the video in a hole by `fpvos_video_slot()`), and SYSTEM > Exit to DJI ends the
   session, refused while armed. The buttons are read by a thread of their own, never held up by a drawing, and each press is a line in the log. With the reception HUD DJI's UI stays, without what it shows of an O4 link, and the goggles stay awake (`stock_osd.c`). All
   buttons are DJI's, BACK too, as with Analog: a session ends from Select Aircraft only.
 - **Recording.** The Record button leads to the goggles' own recorder (`record.c`), which ends with the session.

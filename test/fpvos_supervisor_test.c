@@ -173,6 +173,12 @@ int main(int argc, char **argv) {
     assert(end(pid) == 0 && !strcmp(events(), "jlsjlsjls"));
     assert(!locked() && !has(TG_FPVOS_RADIO_FILE) && !has("status"));
 
+    put(asked, "1"); /* left by a session that was killed: not meant for this one */
+    pid = start("LS");
+    until("jlsjl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
+
     pid = start("LVLS"); /* no 1080p: on without asking, also after the next loss */
     until("jlsjlsjlsjl");
     kill(pid, SIGTERM);

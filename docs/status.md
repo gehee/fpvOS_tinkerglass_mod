@@ -126,7 +126,7 @@ elements:
 As the signal gets low, DJI's warning glows at the bottom edge, orange and then red. Stock again after it ends.
 
 **Latency.** Once a second, and for the whole run at the end, `join` prints a `join: latency` line: `air` (capture until
-the last slice is given to the air unit's radio, by its own account), `radio` (until the picture is complete here),
+the last slice is out of the air unit's encoder, by its own account), `radio` (until the picture is complete here, its wait for the air unit's radio included),
 `decoder` and `panel` (until the display takes it; its rows follow from top to bottom). `radio` counts from the fastest
 picture of the last 5..10 s, which is taken to have needed just its burst, so it and the sum are lower bounds
 (`fpvos_latency.h`). At the start `video_out` prints the panel's refresh rate. `shown` at the end counts the pictures that were
@@ -223,6 +223,10 @@ running link and also while armed; how, in architecture.md, "Session" and "Chang
   last picture stays, and the decoders, the OSD's connection and the HUD go on (architecture.md, "Air unit away"). To check on the bench: switch the air unit off and on
   again. The log should say `join: the link begins anew`, `TX power solved` once more, `the radio is ready again after N ms`, then `took us`, and the picture should come back
   whole. Also: leave it off for some minutes (every 30 s the same, with no growth of memory), and end the session while it waits.
+- **A radio that stops, Bind and FCC Power no longer restart the receiver** (2026-12-31, host tests only: `test/fpvos_relink_test.c`, `test/fpvos_kestrel_test.c`). The same way as for a lost air unit; a radio
+  that stops more than 3 times shortly after one another is for the session, as before. Picture Size, another video mode and a crash still start the receiver again, with DJI's screen for some seconds.
+- **Why the radio stops is not known.** Eight times in the goggles' logs a stream of the search, which takes the four-antenna capture ("Door 2"), brought no block at all while the modem went on answering and streams
+  of samples worked. Only loading the radio anew helped. The log now has the capture's state at that moment: `join: the radio has stopped sending`.
 - **Steps up to 40 MHz lost bursts, now fewer; not proven clean.** In the first flight (2026-12-28, 170 s) 4 of 5 steps up lost some 4 bursts or more, a stutter each. The first burst after the step had more to do in its header
   (the noise's directions, the check for half a symbol) than the ring leaves time for. Now it does without the first, and the check comes once the samples are safe (`burst_first40()`). In a timing model: 1 to 4 late bursts
   before, none now. On the bench with a P1: none late at the two steps up that were seen, but one of them still broke the picture for 67 ms, and a step down for 107 ms, neither explained; the run ended after one of six rounds.

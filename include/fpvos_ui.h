@@ -23,6 +23,8 @@ typedef struct fpvos_ui fpvos_ui;
 /* What the receiver knows of the link, as the UI asks for it some times a second */
 typedef struct {
     int      linked, pairing, can_send;
+    int      restarting;    /* the radio is loaded anew: a new link after a loss or a stop, or what the menu asked for */
+    int      foreign;       /* the air unit heard is paired to another receiver: only Bind helps */
     int      searching;     /* the other channels are being listened on, as the menu asked */
     int      strips_failed; /* a number of strips that is not tried again, 0: none */
     int      quality;       /* 0..100 */
@@ -56,6 +58,7 @@ enum {
     FPVOS_UI_DO_UNPAIR,  /* close it */
     FPVOS_UI_DO_PAIR_OVER, /* the same, its time being over: the next receiver says that none was found */
     FPVOS_UI_DO_SEARCH,  /* look for the air unit on the other channels now; only listens */
+    FPVOS_UI_DO_RADIO,   /* load the radio anew: FCC Power */
 };
 
 /* The Picture Size that is kept, percent. The video output is given it before it opens. */

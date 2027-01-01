@@ -39,8 +39,9 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
  *
  * "Picture Size": pictures of decoders opened from now on are this many percent of the panel's. */
 void fpvos_video_picture_size(int percent);
-/* Before fpvos_video_open(): fpvos_video_slot() is going to be used */
-void fpvos_video_with_box(int wanted);
+/* Before fpvos_video_open(): fpvos_video_slot() and fpvos_video_still() are going to be used. The box is this many percent of
+ * FPVOS_SLOT_W x FPVOS_SLOT_H; 0: neither is */
+void fpvos_video_with_box(int percent);
 
 /* DJI's UI over the picture: hidden (no button reaches it), shown, or unseen: invisible, but with the buttons the lease
  * does not keep, so that down still opens its quick bar. */
@@ -104,6 +105,9 @@ void fpvos_video_rates(fpvos_video_out *v, double *camera_hz, double *camera_s, 
 #define FPVOS_SLOT_W 586
 #define FPVOS_SLOT_H 330
 int fpvos_video_slot(fpvos_video_out *v, int on, int x, int y);
+/* A still of the live picture, scaled to the box's size by the same engine, while the picture stays where it is. The first call asks for one; it is
+ * there some pictures later: returns 1 and hands it to `take` (NV12, one stride) before it returns. 0: not yet, -1: there will be none. */
+int fpvos_video_still(fpvos_video_out *v, void (*take)(void *user, const uint8_t *nv12, int w, int h, int stride), void *user);
 /* Before it is submitted: the picture with this pts_us was captured then, by the air unit's clock */
 void fpvos_video_captured(fpvos_video_out *v, uint64_t pts_us, uint64_t capture_us);
 /* `fpvos_view panel-guard`: the panel's own timing again */

@@ -47,9 +47,7 @@
   ],
   "assets": [
     "assets/fpvos_*",
-    "assets/hud_*",
-    "assets/idle_bg.bin",
-    "assets/osd_fpvos.bin",
+    "kestrel/assets/*",
     "assets/icon.rgba",
     "assets/tile.rgba",
     "LICENSE",
@@ -90,7 +88,7 @@
         ]
       },
       "fpvos_view": {
-        "cflags": ["-O3", "-mcpu=cortex-a55", "-Wl,--export-dynamic-symbol=debug_hub_*"],
+        "cflags": ["-O3", "-mcpu=cortex-a55", "-Lmods-external/fpvos/kestrel", "-Wl,--export-dynamic-symbol=debug_hub_*"],
         "src": [
           "service/fpvos_view.c",
           "service/open8030_mac.c",
@@ -116,16 +114,21 @@
           "service/fpvos_osd_link.c",
           "service/fpvos_hud.c",
           "service/fpvos_streamrec.c",
-          "service/fpvos_ui*.c"
+          "service/fpvos_ui_air.c",
+          "service/fpvos_kestrel.c"
         ],
         "include": [
           "include",
-          "gen"
+          "gen",
+          "kestrel"
         ],
         "libs": [
+          ":libkestrel_goggles.a",
+          ":libc++_static.a",
+          ":libc++abi.a",
+          ":libz.a",
           "dl",
-          "m",
-          ":libz.a"
+          "m"
         ]
       }
     },
@@ -320,7 +323,7 @@
       "label": "HUD and menu",
       "default": "Automatic",
       "options": ["Automatic", "Reception HUD", "fpvOS"],
-      "help": "fpvOS: full HUD, button menu and Stats screen (not tried on a Goggles 3 yet). Automatic is fpvOS. Reception HUD keeps DJI's screen, with a small strip for the link. Read at session start."
+      "help": "fpvOS: full HUD, button menu and Stats screen. Automatic is fpvOS. Reception HUD keeps DJI's screen, with a small strip for the link. Read at session start."
     },
     "hud_side": {
       "type": "enum",

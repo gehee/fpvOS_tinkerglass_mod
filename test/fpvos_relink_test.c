@@ -43,6 +43,10 @@ static struct {
     uint32_t tx_mode;                          /* times the modem was told to control our power */
     int huds;                                  /* it was started so often */
     int fed;                                   /* pictures the decoder got */
+    int dead;                                  /* the radio sends nothing after the first so many loads */
+    int foreign;                               /* the one there is belongs to another ground */
+    int quiet;                                 /* the modem's last order was to say nothing */
+    int fiqs, ui;                              /* streams of samples; the fpvOS UI is on, and asks for this and that */
     uint64_t bursts;
     fpvos_rx_config cfg;
 } T;
@@ -69,14 +73,47 @@ void fpvos_hud_leave(void) { }
 void fpvos_hud_stop(void) { g_hud = NULL; }
 int fpvos_hud_battery_known(void) { return 0; }
 
+/* ---- the UI: off, but where T.ui says so ---- */
+
+static fpvos_ui_cfg g_ui;
+static fpvos_ui_link ui_link(void) {
+    fpvos_ui_link l;
+    g_ui.sample(&l, g_ui.ctx);
+    return l;
+}
+static char pair_note(void) { /* what the session would find, should the receiver crash now */
+    char path[128];
+    assert(fpvos_run_file(path, sizeof path, TG_FPVOS_PAIR_FILE) == 0);
+    FILE *f = fopen(path, "r");
+    const int c = f ? fgetc(f) : 0;
+    if (f) fclose(f);
+    return (char)c;
+}
+
+static void ui_loading(void) {
+    if (T.loads == 1) return; /* no UI yet */
+    const fpvos_ui_link l = ui_link();
+    assert(l.restarting && !l.linked && l.pairing == (T.loads == 2) && pair_note() == (T.loads == 2 ? '1' : 0));
+    if (T.loads == 2) g_ui.act(FPVOS_UI_DO_UNPAIR, g_ui.ctx); /* called off while the radio is being loaded for it */
+}
+
+static void ui_waiting(void) {
+    assert(!ui_link().restarting && !ui_link().pairing);
+    if (T.unheard == 10) g_ui.act(FPVOS_UI_DO_PAIR, g_ui.ctx);
+    if (T.unheard == 20) g_ui.act(FPVOS_UI_DO_RADIO, g_ui.ctx);
+    if (T.unheard == 30) g_ui.act(FPVOS_UI_DO_STOP, g_ui.ctx);
+}
+
 /* ---- the radio ---- */
 
 int s2_radio_load_volatile(const s2_load_plan *p, const volatile int *stop) {
     assert(p->ap && p->l1c && p->cp && !*stop && !T.on);
     T.loads++;
+    if (T.ui) ui_loading();
     fpvos_hud_in in;
     memset(&in, 0, sizeof in);
-    g_hud(&in, g_hud_ctx);
+    in.quality = 100;
+    if (g_hud) g_hud(&in, g_hud_ctx);
     assert(!in.video && !in.levels && in.quality == 100); /* nothing of the last link */
     T.inited = T.powered = T.width_image = 0;
     if (T.fails_from && T.loads >= T.fails_from) return -1;
@@ -124,8 +161,58 @@ uint8_t *fpvos_load_cp_image(size_t *n) { return image(n); }
 int s2_bridge_stream_fiq_cb(uint32_t ant, uint32_t n, s2_fiq_slot_cb cb, void *ctx, const volatile int *stop, uint32_t *out, int ms) {
     (void)ant; (void)cb; (void)ctx; (void)stop; (void)ms;
     assert(T.on);
+    T.fiqs++;
     if (!T.air && ++T.unheard == T.change_at) put(TG_FPVOS_VIDEO_FILE, "1280x720@60\n");
+    if (T.ui) ui_waiting();
     *out = n;
+    return 0;
+}
+
+/* An idle air unit's packet: it is paired to `ground` and has no link */
+static void idle_beacon(const uint8_t ground[4]) {
+    static const uint8_t air[4] = { 9, 9, 9, 9 };
+    uint8_t b[64] = { 0 }, crc = 0u;
+    b[3] = 0x40u, b[4] = 1u, b[6] = b[7] = 15u, b[12] = 1u, b[28] = 4u | 8u, b[32] = 1u;
+    memcpy(b + 8, air, 4u);
+    memcpy(b + 33, ground, 4u);
+    b[37] = 1u, b[38] = 0x50u, b[0] = 39u;
+    for (int i = 0; i < 39; i++) crc = open8030_crc8_step((uint8_t)(crc ^ b[i]));
+    b[2] = crc;
+    open8030_mac_packet p;
+    memset(&p, 0, sizeof p);
+    p.outband = b, p.outband_len = 39u;
+    T.cfg.on_mac(&p, T.cfg.cb_ctx);
+}
+
+/* Another receiver's air unit is on, and the one we know is not: no link, and silence. Then a second one of ours: a login */
+static int stream_foreign(s2_fiq_slot_cb cb, void *ctx, s2_duplex_pull_cb pull, void *pull_ctx, const volatile int *stop, uint32_t *out) {
+    static const uint8_t theirs[4] = { 8, 8, 8, 8 }, ours[4] = { 1, 2, 3, 4 };
+    static uint8_t slot[S2_FIQ_SLOT_BYTES];
+    const uint64_t t0 = now_ms();
+    int said = 0;
+    T.links++;
+    memset(slot, 0, sizeof slot);
+    while (!*stop) {
+        const uint64_t t = now_ms() - t0;
+        idle_beacon(t < 2500u ? theirs : ours);
+        s2_duplex_pkt pk;
+        memset(&pk, 0, sizeof pk);
+        if (pull(pull_ctx, &pk) && pk.op == S2_DUPLEX_OP_SAY) {
+            const uint32_t done = pk.a0 >> 16, kind = pk.a0 & 0xffu;
+            memcpy(slot + S2_FIQ_SAY_OFF, &done, sizeof done);
+            assert(t >= 2500u || kind == FPVOS_SAY_STOP);
+            T.quiet = kind == FPVOS_SAY_STOP;
+            said += kind == FPVOS_SAY_GO;
+        }
+        assert(cb(slot, ctx) == 0);
+        ++*out;
+        T.bursts++;
+        const fpvos_ui_link l = ui_link();
+        assert(!l.linked && l.foreign == (t < 2500u));
+        if (t > 200u && t < 2500u) assert(T.quiet && !said);
+        if (t > 4000u) assert(said), g_stop = 1;
+        usleep(1000);
+    }
     return 0;
 }
 
@@ -135,9 +222,11 @@ int s2_bridge_stream_duplex(uint32_t ant, uint32_t n, s2_fiq_slot_cb cb, void *c
     (void)ant; (void)ms;
     *out = 0u;
     if (n != S2_DUPLEX_CONTINUOUS) { /* the search */
+        if (T.loads <= T.dead) return -1;
         T.bursts += (uint64_t)T.air;
         return 0;
     }
+    if (T.foreign) return stream_foreign(cb, ctx, pull, pull_ctx, stop, out);
     assert(T.powered && T.width_image); /* else the real one does not transmit, and the air unit never logs in */
     T.links++;
     memset(slot, 0, sizeof slot);
@@ -146,7 +235,7 @@ int s2_bridge_stream_duplex(uint32_t ant, uint32_t n, s2_fiq_slot_cb cb, void *c
     const int fed = T.fed;
     T.cfg.on_au(au, sizeof au, 0, T.cfg.cb_ctx);
     usleep(20000);
-    assert(T.fed == fed + (T.links == 1)); /* a picture that builds on the last link's is not for the decoder */
+    assert(T.fed == fed + (T.loads == 1)); /* a picture that builds on the last link's is not for the decoder */
     T.cfg.on_au(au, sizeof au, 1, T.cfg.cb_ctx);
     T.cfg.on_au(au, sizeof au, 0, T.cfg.cb_ctx);
     while (!*stop) {
@@ -247,10 +336,9 @@ static int join(int channel, int pair) {
     return code;
 }
 
-/* the fpvOS UI: off */
 int fpvos_ui_au(fpvos_ui *ui, const uint8_t *annexb, size_t len, int keyframe, uint64_t time_us) { (void)ui; (void)annexb; (void)len; (void)keyframe; (void)time_us; return 0; }
 void fpvos_ui_video_prepare(const char *data_dir) { (void)data_dir; }
-fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) { (void)cfg; return NULL; }
+fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) { g_ui = *cfg; return T.ui ? (fpvos_ui *)&g_ui : NULL; }
 void fpvos_ui_stop(fpvos_ui *ui) { (void)ui; }
 int fpvos_ui_armed(const fpvos_ui *ui) { (void)ui; return -1; }
 int fpvos_ui_lead_tight(const fpvos_ui *ui) { (void)ui; return 0; }
@@ -258,7 +346,7 @@ void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen) { (void)ui; (vo
 void fpvos_ui_air_bytes(fpvos_ui *ui, const uint8_t *data, size_t len) { (void)ui; (void)data; (void)len; }
 void fpvos_ui_picture(fpvos_ui *ui, const fpvos_lat_one *one, uint64_t shown_us, uint32_t lost) { (void)ui; (void)one; (void)shown_us; (void)lost; }
 int fpvos_ui_quiet(const fpvos_ui *ui, int tone) { (void)ui; (void)tone; return 0; }
-int fpvos_ui_gone(const fpvos_ui *ui) { (void)ui; return 1; }
+int fpvos_ui_gone(const fpvos_ui *ui) { return !ui; }
 
 int main(void) {
     char p[128];
@@ -290,6 +378,30 @@ int main(void) {
     T.fails_from = 3;
     assert(join(TG_FPVOS_PAIRING_CHANNEL, 1) == FPVOS_END_RADIO);
     assert(T.loads == 3 && T.unheard == 300);
+
+    /* the radio sends nothing: loaded anew at once, without a try of anything else, and the link comes */
+    memset(&T, 0, sizeof T);
+    T.air = T.dead = T.stop_at = 1;
+    assert(join(24, 0) == FPVOS_END_STOPPED);
+    assert(T.loads == 2 && T.links == 1 && T.opens == 1 && !T.fiqs);
+
+    /* it never does: a few times, then that is for the session */
+    memset(&T, 0, sizeof T);
+    T.dead = 99;
+    assert(join(24, 0) == FPVOS_END_STREAM);
+    assert(T.loads == 1 + FPVOS_FAULTS && T.opens == 1 && !T.fiqs);
+
+    /* the UI: Bind, called off while the radio is loaded; another power; the end. All with the same screen */
+    memset(&T, 0, sizeof T);
+    T.ui = 1;
+    assert(join(15, 0) == FPVOS_END_STOPPED);
+    assert(T.loads == 4 && T.opens == 1 && T.unheard == 30 && !pair_note());
+
+    /* the one there is belongs to another receiver, whichever we know */
+    memset(&T, 0, sizeof T);
+    T.ui = T.air = T.foreign = 1;
+    assert(join(15, 0) == FPVOS_END_STOPPED);
+    assert(T.loads == 1 && T.links == 1 && T.opens == 1);
 
     /* another video mode is chosen meanwhile: that is for a new start */
     memset(&T, 0, sizeof T);

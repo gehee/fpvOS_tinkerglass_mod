@@ -245,7 +245,7 @@ void fpvos_ui_video_prepare(const char *data_dir) {
     char line[128];
     if (!fpvos_ui_wanted(fpvos_setting_text(TG_FPVOS_UI_KEY, line, sizeof line))) return;
     fpvos_video_picture_size(fpvos_ui_picture_size(data_dir));
-    fpvos_video_with_box(1);
+    fpvos_video_with_box(100);
 }
 
 /* ---- what is kept on the goggles ---- */

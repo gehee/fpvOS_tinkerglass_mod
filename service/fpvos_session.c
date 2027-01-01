@@ -515,7 +515,7 @@ static int paired(const char *assets) {
     return found;
 }
 
-/* The fpvOS UI's bind button: the receiver ended to pair ('1'), to stop pairing ('0'), or as that took too long ('2') */
+/* The receiver pairs now ('1') or no longer does ('0'), otherwise than it was started: by the fpvOS UI's bind button, or as that took too long ('2') */
 static void pair_asked(int *pair) {
     char path[320];
     (void)unsetenv("FPVOS_BIND_OVER");
@@ -587,7 +587,8 @@ int cmd_session(int argc, char **argv) {
     }
 
     char channel_file[320] = "";
-    (void)left(); /* meant for an earlier one */
+    (void)left(); /* meant for an earlier one, */
+    if (fpvos_run_file(channel_file, sizeof channel_file, TG_FPVOS_PAIR_FILE) == 0) (void)unlink(channel_file); /* as this is */
     (void)fpvos_run_file(channel_file, sizeof channel_file, TG_FPVOS_CHANNEL_FILE);
     const char *name = pair ? "Pairing" : "Looking for the air unit";
 
@@ -628,6 +629,7 @@ int cmd_session(int argc, char **argv) {
 
     arhome_resume();
     (void)unlink(channel_file);
+    pair_asked(&pair); /* a receiver that was killed may have left it */
 
     /* A child that crashed or was killed left our firmware on the radio */
     int stuck = radio_taken() && fpvos_radio_stock() != 0;

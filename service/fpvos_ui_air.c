@@ -158,6 +158,17 @@ static uint16_t camera_of(const char *v, const char *eol) {
     return bits;
 }
 
+/* A whole number from `least` to `most`; 0: it is none */
+static uint32_t number_of(const char *v, const char *eol, uint32_t least, uint32_t most) {
+    uint32_t n = 0u;
+    if (v == eol) return 0u;
+    for (; v < eol; v++) {
+        if (*v < '0' || *v > '9' || n > most) return 0u;
+        n = n * 10u + (uint32_t)(*v - '0');
+    }
+    return n >= least && n <= most ? n : 0u;
+}
+
 /* The info message is "key=value" lines. Each says everything anew. */
 static void take_info(fpvos_ui_parser *p) {
     static const struct {
@@ -173,6 +184,7 @@ static void take_info(fpvos_ui_parser *p) {
     a->have_info = 1;
     a->flags = a->strips = a->strips_now = 0u;
     a->camera = 0u;
+    a->readout_us = a->exposure_us = 0u;
     a->model[0] = a->os[0] = a->version[0] = a->radio_fw[0] = a->sensor[0] = a->radio[0] = a->kernel[0] = a->modes[0] = a->fov[0] = a->camlock[0] = 0;
     while (s < end) {
         const char *eol = memchr(s, '\n', (size_t)(end - s));
@@ -187,6 +199,8 @@ static void take_info(fpvos_ui_parser *p) {
         else if ((v = value_of(s, eol, "kernel"))) copy_value(a->kernel, sizeof a->kernel, v, eol, NULL);
         else if ((v = value_of(s, eol, "fov"))) copy_value(a->fov, sizeof a->fov, v, eol, NULL);
         else if ((v = value_of(s, eol, "camlock"))) copy_value(a->camlock, sizeof a->camlock, v, eol, NULL);
+        else if ((v = value_of(s, eol, "readout"))) a->readout_us = number_of(v, eol, 1000u, 40000u);
+        else if ((v = value_of(s, eol, "exposure"))) a->exposure_us = number_of(v, eol, 1u, 200000u);
         else if ((v = value_of(s, eol, "board"))) { /* 482, 472, 4722, 4861 */
             unsigned board = 0u;
             for (; v < eol && *v >= '0' && *v <= '9' && board < 6000u; v++) board = board * 10u + (unsigned)(*v - '0');

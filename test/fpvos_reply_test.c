@@ -722,6 +722,19 @@ static void test_link(void) {
 
     assert(hear(&l, 1u, k_ground) == 1 && l.login && l.mcs == FPVOS_LINK_NO_MCS); /* lost: from the start */
 
+    /* one is remembered, and who is heard first is another's: nothing is linked, whatever is remembered */
+    fpvos_link_init(&l, k_ground, 15u, 0, 0u);
+    memset(l.air, 5, 4u);
+    l.have_air = 1;
+    assert(!l.ours && hear(&l, 1u, other) == 0 && l.foreign && !l.ours && l.air[0] == 5u);
+    assert(hear(&l, 1u, k_ground) == 1 && !l.foreign && l.login && !memcmp(l.air, k_air, 4u)); /* a second one of ours */
+    assert(hear(&l, 0x4205u, k_ground) == 2 && l.ours);
+    /* a link of ours stands a stray packet of another one, but not when nothing else comes */
+    for (int i = 0; i < 200; i++) assert(hear(&l, 1u, other) == 0 && !l.foreign && (i % 50 || hear(&l, 0x4205u, k_ground) == 0));
+    fpvos_link_is_ours(&l);
+    for (unsigned i = 1; i <= FPVOS_LINK_OTHERS; i++) assert(hear(&l, 1u, other) == 0 && l.foreign == (i == FPVOS_LINK_OTHERS) && l.ours == !l.foreign);
+    assert(hear(&l, 0x4205u, k_ground) == 0 && l.ours && !l.foreign);
+
     fpvos_link_init(&l, k_ground, 15u, 1, 0u);
     assert(hear(&l, 1u, k_ground) == 0 && hear(&l, 9u, other) == 1);
     (void)fpvos_link_next(&l, &seq, packet, ctl);

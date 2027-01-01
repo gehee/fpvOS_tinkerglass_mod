@@ -100,7 +100,7 @@
 #define JOIN_HB_US          40000u
 
 /* What the modem is told next: stop, the bursts, what a number's bits do, the message, go; then only news */
-enum { SAY_STOP, SAY_BURST, SAY_BIT, SAY_ALWAYS, SAY_GO, SAY_NEWS, SAY_ALWAYS_GOES_ON };
+enum { SAY_STOP, SAY_BURST, SAY_BIT, SAY_ALWAYS, SAY_GO, SAY_NEWS, SAY_ALWAYS_GOES_ON, SAY_QUIET };
 
 typedef struct {
     /* RX decode */
@@ -307,6 +307,8 @@ typedef struct {
     fpvos_ui        *ui;            /* the fpvOS HUD and menu, NULL: the reception HUD */
     uint64_t         rec_key_us; /* when the recorder last had a keyframe asked for */
     int              ui_linked, ui_kbps; /* __atomic: the control thread's, for the UI */
+    int              reload_ask;    /* __atomic: the UI wants the radio loaded anew: JOIN_ASK_*, 0: it does not */
+    int              reloading;     /* __atomic: that is going on; JOIN_RELOAD_* */
     uint32_t         ui_shown;      /* the UI thread's: pictures shown at `ui_shown_us` */
     uint64_t         ui_shown_us;
     int              ui_fps;
@@ -327,6 +329,31 @@ static uint64_t join_now_us(void) {
 static void join_stop_link(join_ctx *c, int why) {
     sig_atomic_t was = 0;
     if (__atomic_compare_exchange_n(&g_stop, &was, JOIN_STOP_LINK, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) c->end = why;
+}
+
+/* join_ctx.reload_ask. The first three are also what the pair file in the run folder says (fpvos_session.c) */
+enum { JOIN_ASK_UNPAIR = '0', JOIN_ASK_PAIR = '1', JOIN_ASK_PAIR_OVER = '2', JOIN_ASK_RADIO = 'r' };
+/* join_ctx.reloading. QUIET: nothing is heard, every half minute or so: not worth a word */
+enum { JOIN_RELOAD_NONE, JOIN_RELOAD_QUIET, JOIN_RELOAD_SHOWN };
+
+/* From the UI's thread. While the radio is being loaded cmd_join() looks for it once that is done: a stop would break it off */
+static void join_reload(join_ctx *c, int ask) {
+    __atomic_store_n(&c->reload_ask, ask, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&c->reloading, __ATOMIC_SEQ_CST)) join_stop_link(c, FPVOS_END_SETTING);
+}
+
+/* For the session, should this program end or crash: whether the next one pairs. 0: as this one was started */
+static void join_pair_note(int c) {
+    char path[320];
+    if (fpvos_run_file(path, sizeof path, TG_FPVOS_PAIR_FILE) != 0) return;
+    if (!c) {
+        (void)unlink(path);
+        return;
+    }
+    FILE *f = fopen(path, "we");
+    if (!f) return;
+    fputc(c, f);
+    fclose(f);
 }
 
 /* 1: nothing asks the program to end, and nothing is stopped any more */
@@ -497,7 +524,7 @@ static void join_on_au(const uint8_t *annexb, size_t len, int is_keyframe, void 
         const ar8030_air_times *t = fpvos_rx_air_times(c->rx);
         if (t) {
             fpvos_lat_arrived(&c->lat, now, t->capture_us, t->sent_us, now);
-            fpvos_lat_note(&c->lat, t->capture_us, is_keyframe);
+            fpvos_lat_note(&c->lat, t->capture_us, is_keyframe, t->sent_us - t->encoded_us);
             fpvos_video_captured(c->vout, now, t->capture_us);
         }
     }
@@ -534,7 +561,7 @@ static void join_on_strip(const ar8030_strip *s, const uint8_t *annexb, size_t l
     const ar8030_air_times *t = queued == 1 && s->last ? fpvos_rx_air_times(c->rx) : NULL;
     if (t) {
         fpvos_lat_arrived(&c->lat, c->strip_pts, t->capture_us, t->sent_us, now);
-        fpvos_lat_note(&c->lat, t->capture_us, s->key);
+        fpvos_lat_note(&c->lat, t->capture_us, s->key, t->sent_us - t->encoded_us);
         fpvos_lat_whole(&c->lat, now - c->strip_pts);
         fpvos_video_captured(c->vout, c->strip_pts, t->capture_us);
     }
@@ -1127,7 +1154,7 @@ static void join_video_again(join_ctx *c, const char *why, int end, int told) {
     pthread_cond_broadcast(&c->au_cv);
     pthread_mutex_unlock(&c->au_mu);
     pthread_mutex_unlock(&c->rx_mu);
-    printf("join: video: now %ux%u at %u (0: as it comes), strips %d%s\n", c->mode.width, c->mode.height, c->mode.fps, c->strips_use,
+    printf("join: video: now %ux%u at %u (0: as it comes), strips %d%s\n", c->mode.width, c->mode.height, fpvos_video_fps(&c->mode), c->strips_use,
            tried ? " (more did not end well before)" : "");
 }
 
@@ -1232,7 +1259,7 @@ static void join_video_setting(join_ctx *c, int linked) {
         pthread_mutex_lock(&c->s_mu);
         fpvos_link_ask_mode(&c->link, m.width, m.height, m.fps);
         pthread_mutex_unlock(&c->s_mu);
-        printf("join: video: %ux%u at %u is set now, telling the air unit\n", m.width, m.height, m.fps);
+        printf("join: video: %ux%u at %u is set now, asking the air unit for it as %u\n", m.width, m.height, fpvos_video_fps(&m), m.fps);
         return;
     }
     join_video_again(c, "another video mode", FPVOS_END_SETTING, c->mode_step > 1);
@@ -1600,6 +1627,15 @@ static void join_say_order(join_ctx *c, uint32_t kind, uint32_t count) {
 static int join_say_next(join_ctx *c, uint64_t now) {
     fpvos_link *l = &c->link, a = fpvos_link_always(l);
     if (!l->have_air) return 0;
+    if (l->foreign) { /* our replies would be in the way of the receiver it is paired to */
+        if (c->say_step == SAY_QUIET) return 0;
+        c->slot_for = -1;
+        c->say_step = SAY_QUIET;
+        c->say_policy = c->say_key = -1;
+        join_say_order(c, FPVOS_SAY_STOP, 0u);
+        return 1;
+    }
+    if (c->say_step == SAY_QUIET) c->say_step = SAY_STOP; /* there is one of ours: from the start */
     if (c->on_air && c->on_air != l->channel && c->say_step != SAY_ALWAYS_GOES_ON && c->say_step != SAY_GO) {
         /* The link is on another channel, and our reports name it: the messages the modem keeps are to be made anew, as it goes on */
         printf("join: channel: the link is on %d MHz now\n", fpvos_ch_mhz(c->on_air));
@@ -2117,6 +2153,7 @@ static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
     l->pairing = __atomic_load_n(&c->pairing, __ATOMIC_RELAXED);
     if (l->linked) __atomic_store_n(&c->searching, 0, __ATOMIC_RELAXED); /* found, or it came by itself */
     l->searching = __atomic_load_n(&c->searching, __ATOMIC_RELAXED);
+    l->restarting = __atomic_load_n(&c->reloading, __ATOMIC_RELAXED) == JOIN_RELOAD_SHOWN || __atomic_load_n(&c->reload_ask, __ATOMIC_RELAXED);
     l->strips_failed = __atomic_load_n(&c->strips_failed, __ATOMIC_RELAXED);
     l->quality = __atomic_load_n(&c->hud_quality, __ATOMIC_RELAXED);
     l->kbps = __atomic_load_n(&c->ui_kbps, __ATOMIC_RELAXED);
@@ -2134,10 +2171,11 @@ static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
     pthread_mutex_lock(&c->au_mu);
     c->ui_latency = fpvos_lat_figure(&c->lat.last, l->linked && video && now < video + HUD_VIDEO_US ? c->ui_latency : -1);
     l->latency_ms = c->ui_latency;
-    l->video_width = (int)c->mode_seen.width, l->video_height = (int)c->mode_seen.height, l->video_fps = (int)c->mode_seen.fps;
+    l->video_width = (int)c->mode_seen.width, l->video_height = (int)c->mode_seen.height, l->video_fps = (int)fpvos_video_fps(&c->mode_seen); /* some say 120 and send 100 */
     l->lost = c->au_drops + __atomic_load_n(&c->damaged, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&c->au_mu);
     pthread_mutex_lock(&c->s_mu);
+    l->foreign = c->link.foreign && !l->linked;
     if (c->link.have_air)
         l->peer = (uint32_t)c->link.air[0] << 24 | (uint32_t)c->link.air[1] << 16 | (uint32_t)c->link.air[2] << 8 | c->link.air[3];
     pthread_mutex_unlock(&c->s_mu);
@@ -2146,7 +2184,8 @@ static void join_ui_sample(fpvos_ui_link *l, void *ctx) {
 
 static void join_ui_latency(void *ctx) { join_latency_take((join_ctx *)ctx); }
 
-/* The UI ends the receiver: for good (BACK), or for the session to start it anew, to pair or with another Picture Size */
+/* The UI ends the receiver: for good, or for the session to start it anew, with another Picture Size. To pair, or for its power, only the radio
+ * is loaded anew */
 static void join_ui_act(int what, void *ctx) {
     join_ctx *c = (join_ctx *)ctx;
     if (what == FPVOS_UI_DO_SEARCH) { /* cmd_join() does it while it waits */
@@ -2154,12 +2193,14 @@ static void join_ui_act(int what, void *ctx) {
         return;
     }
     if (what == FPVOS_UI_DO_PAIR || what == FPVOS_UI_DO_UNPAIR || what == FPVOS_UI_DO_PAIR_OVER) {
-        char path[320];
-        FILE *f = fpvos_run_file(path, sizeof path, TG_FPVOS_PAIR_FILE) == 0 ? fopen(path, "we") : NULL;
-        if (!f) return;
-        fputc(what == FPVOS_UI_DO_PAIR ? '1' : what == FPVOS_UI_DO_UNPAIR ? '0' : '2', f);
-        fclose(f);
-    } else if (what != FPVOS_UI_DO_STOP && what != FPVOS_UI_DO_RESTART) return;
+        join_reload(c, what == FPVOS_UI_DO_PAIR ? JOIN_ASK_PAIR : what == FPVOS_UI_DO_UNPAIR ? JOIN_ASK_UNPAIR : JOIN_ASK_PAIR_OVER);
+        return;
+    }
+    if (what == FPVOS_UI_DO_RADIO) {
+        join_reload(c, JOIN_ASK_RADIO);
+        return;
+    }
+    if (what != FPVOS_UI_DO_STOP && what != FPVOS_UI_DO_RESTART) return;
     __atomic_store_n(&c->end, what == FPVOS_UI_DO_STOP ? FPVOS_END_STOPPED : FPVOS_END_SETTING, __ATOMIC_SEQ_CST);
     g_stop = 1;
 }
@@ -2271,7 +2312,8 @@ static void *join_ctl_worker(void *arg) {
 
         uint32_t aus = __atomic_load_n(&c->video_aus, __ATOMIC_RELAXED) - c->aus_before;
         pthread_mutex_lock(&c->s_mu);
-        const int login = c->link.login || !c->link.have_air;
+        if (aus && now - __atomic_load_n(&c->last_video_us, __ATOMIC_RELAXED) < 1000000u) fpvos_link_is_ours(&c->link);
+        const int foreign = c->link.foreign, login = c->link.login || !c->link.have_air || foreign, ours_now = c->link.ours;
         const uint32_t logins = c->link.logins;
         const int unpaired = c->pairing && !c->link.links;
         pthread_mutex_unlock(&c->s_mu);
@@ -2515,9 +2557,10 @@ static void *join_ctl_worker(void *arg) {
                 if (st.air.count && st.air.temp_c != AR8030_NO_TEMP) snprintf(what + n, sizeof what - (size_t)n, ", %d \xc2\xb0""C", st.air.temp_c);
                 if (aus) join_status(c, stopped ? "amber" : "green", what, stopped ? "No video" : "Video", c->level);
                 else if (unpaired) join_status(c, "amber", JOIN_PRESS, "Pairing", -1);
+                else if (foreign) join_status(c, "amber", "This air unit is paired to another receiver", "Not paired", -1);
                 else join_status(c, "amber", "Linking", "Linking", -1);
                 fpvos_session_log_cap();
-                const int linked = !login && !unpaired;
+                const int linked = !login && !unpaired && ours_now;
                 __atomic_store_n(&c->ui_linked, linked, __ATOMIC_RELAXED);
                 join_width_setting(c);
                 join_rate_setting(c);
@@ -2590,7 +2633,7 @@ static void *join_ctl_worker(void *arg) {
             }
             printf("join: t=%3llus %s seq=%u | fire=%u miss=%u late=%u wd=%u wait=%u slots=%u/%u | "
                    "ul=%.1f au=%u bcn=%u peer=%08x mac=%u %s T=%.2fus rms=%.2fus ovf=%u logins=%u bursts=%llu/%llu miss=%llu vbytes=%llu shown=%u vdrop=%u verr=%u peak=%.0f gain=%s sum=%s bad=%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu,%llu/%llu passes=%.1f base=%llu/%llu,%llu/%llu gaps=%llu late=%llu again=%llu mended=%llu bins=%llu words=%llu/%llu track=%u%s link=%dkbps/%d%% ask=%u falls=%u air=%s ch=%d/%u%s\n",
-                   (unsigned long long)((now - k->t0) / 1000000u), login ? "LOGIN" : "LINK",
+                   (unsigned long long)((now - k->t0) / 1000000u), foreign ? "OTHER" : login ? "LOGIN" : "LINK",
                    t.consume_seq, t.fires, t.misses, t.late, t.wd_trips, t.last_wait,
                    t.slot_state[0], t.slot_state[1], c->ul_meas_us, aus, c->beacons, c->ap_peer, c->mac_pkts,
                    st.rhythm_locked ? "LOCK" : "unlk", st.cycle_us, st.rms_us, c->rxq_ovf, logins,
@@ -2654,6 +2697,25 @@ static void *join_ctl_worker(void *arg) {
     return NULL;
 }
 
+/* The radio answers but sends nothing: what its receiver says of itself, for the log. Only its status block is read, twice: does the capture move? */
+static void join_radio_silent(uint32_t before) {
+    struct fpvos_l1c_mbox m[2];
+    s2_l1c_stat ls;
+    int ok = 1;
+    for (int i = 0; i < 2; i++) {
+        if (i) usleep(5000);
+        memset(&m[i], 0, sizeof m[i]);
+        ok = ok && s2_bridge_read_shm((uint32_t)TG_S2DSP_L1C_DTCM_GLOBAL, &m[i], sizeof m[i], 1000) == 0;
+    }
+    if (!ok) printf("join: the radio has stopped sending after %u blocks, and does not say why\n", before);
+    else printf("join: the radio has stopped sending after %u blocks: state=%u seq=%u/%u rsp=0x%x ant=0x%x rate=%u hb=%u->%u door2=%u at %u->%u from %u done=%u/%u/%u/%u->%u/%u/%u/%u fault=0x%x/0x%x\n",
+                before, m[1].state, m[1].req_seq, m[1].rsp_seq, m[1].rsp_status, m[1].ant_mask, m[1].rate_mode, m[0].heartbeat, m[1].heartbeat,
+                m[1].door2_en, m[0].dma_cursor, m[1].dma_cursor, m[1].door2_wr0, m[0].rxdfe_done[0], m[0].rxdfe_done[1], m[0].rxdfe_done[2], m[0].rxdfe_done[3],
+                m[1].rxdfe_done[0], m[1].rxdfe_done[1], m[1].rxdfe_done[2], m[1].rxdfe_done[3], m[1].fault_cfsr, m[1].fault_hfsr);
+    if (s2_bridge_l1c_stat(&ls, 1000) == 0) printf("join: its USB side: sent=%u why=%u err=0x%x\n", ls.ap_tx_ok, ls.ap_tx_err >> 28, ls.ap_tx_err);
+    fflush(stdout);
+}
+
 /* A few rounds in which the modem looks for the air unit by itself, if its symbols 0 are known. 1: it follows the bursts, and
  * will find them again after a loss. Else the receiver is back at samples; -1: they are not known. */
 static int join_seek(join_ctx *c, uint32_t sel, int tries, int *err, uint32_t *slots) {
@@ -2673,6 +2735,7 @@ static int join_seek(join_ctx *c, uint32_t sel, int tries, int *err, uint32_t *s
         uint32_t got = 0u;
         *err = s2_bridge_stream_duplex(sel | S2_STREAM_F_DDC, JOIN_SEEK_FRAMES, join_lock_cb, c, join_order_cb, c, &g_stop, &got, 3000);
         *slots += got;
+        if (*err != 0 && got == 0u && !g_stop) join_radio_silent(*slots);
         if (*err != 0) break;
         usleep(5000);
         pthread_mutex_lock(&c->rx_mu);
@@ -3186,6 +3249,8 @@ int cmd_join(int argc, char **argv) {
     if (fresh) memcpy(fresh, c, sizeof *fresh);
 
     int rc = 1;
+    const int bind_first = bind; /* as the session knows it */
+    fpvos_faults radio_stops = { 0 };
     (void)fpvos_osd_link_open(&c->osd, fpvos_run_root());
     c->hud_quality = 100;
     if (c->session) fpvos_hud_start(fpvos_run_root(), join_hud, c, fpvos_setting_hud);
@@ -3271,9 +3336,10 @@ again: /* here for every link of a session */
     locked = asked > 0;
     /* It can be on another channel still: it stays there when only we begin anew */
     const int elsewhere = c->session && !bind && fpvos_ch_row(ch) >= 0;
-    if (asked == 0 && elsewhere) locked = join_elsewhere(c, ant | stream_f, &lock_err, &lock_slots);
+    /* No stream of a search helps a radio that sends none: at once to where it is loaded anew */
+    if (asked == 0 && elsewhere && !lock_err) locked = join_elsewhere(c, ant | stream_f, &lock_err, &lock_slots);
     asked = locked ? 1 : asked;
-    for (int tries = 0; rx_thr_ok && !locked && !bind_mode && !g_stop && tries < lock_tries; tries++) {
+    for (int tries = 0; rx_thr_ok && !lock_err && !locked && !bind_mode && !g_stop && tries < lock_tries; tries++) {
         uint32_t got = 0u;
         lock_err = s2_bridge_stream_fiq_cb(ant | stream_f, JOIN_LOCK_FRAMES, join_lock_cb, c, &g_stop, &got, 5000);
         lock_slots += got;
@@ -3543,18 +3609,29 @@ again: /* here for every link of a session */
 
     /* Only the link begins anew, with the radio: the last picture stays, and the decoders and the HUD go on. What fails here, and a setting that is read
      * at the start only, is for the session: it starts the program again. */
-    if (fresh && rx_thr_ok && fpvos_session_relinks(c->end) && join_as_set(c, width) && join_go_on()) {
+    const int asked_for = __atomic_load_n(&c->reload_ask, __ATOMIC_SEQ_CST);
+    if (asked_for && g_stop == JOIN_STOP_LINK && c->end == FPVOS_END_STOPPED) c->end = FPVOS_END_SETTING; /* join_stop_link() is just between the two */
+    if (fresh && rx_thr_ok && join_as_set(c, width) && fpvos_session_reloads(c->end, asked_for, &radio_stops, join_now_us())) {
+        const int word = asked_for || c->end == FPVOS_END_STREAM || c->end == FPVOS_END_LOST;
+        __atomic_store_n(&c->reloading, word ? JOIN_RELOAD_SHOWN : JOIN_RELOAD_QUIET, __ATOMIC_SEQ_CST);
+    }
+    if (c->reloading && join_go_on()) {
         const uint64_t t0 = join_now_us();
+        const int ask = __atomic_exchange_n(&c->reload_ask, 0, __ATOMIC_SEQ_CST);
         int was = c->end;
         (void)__atomic_compare_exchange_n(&c->end, &was, FPVOS_END_STOPPED, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); /* (the decode thread may have its own reason) */
-        c->pairing = bind = fpvos_session_pairs(bind, was);
+        bind = ask == JOIN_ASK_PAIR ? 1 : ask == JOIN_ASK_UNPAIR || ask == JOIN_ASK_PAIR_OVER ? 0 : fpvos_session_pairs(bind, was);
+        __atomic_store_n(&c->ui_linked, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&c->pairing, bind, __ATOMIC_RELAXED);
+        join_pair_note(bind == bind_first ? 0 : bind ? JOIN_ASK_PAIR : JOIN_ASK_UNPAIR);
         ch = (uint8_t)fpvos_ch_next(c->channel_path, bind);
         __atomic_store_n(&c->channel, ch, __ATOMIC_RELAXED);
         c->seek = !bind;
         fpvos_session_log_cap();
-        printf("join: the link begins anew: %s, CH %u%s\n", was == FPVOS_END_LOST ? "the air unit was lost" : was == FPVOS_END_PAIRING ? "the air unit is in pairing mode" : "no air unit heard",
+        printf("join: the link begins anew: %s, CH %u%s\n", was == FPVOS_END_LOST ? "the air unit was lost" : was == FPVOS_END_PAIRING ? "the air unit is in pairing mode"
+               : was == FPVOS_END_STREAM ? "the radio stopped" : was == FPVOS_END_SETTING ? "as the menu asked" : "no air unit heard",
                ch, bind ? ", pairing" : "");
-        join_status(c, "amber", was == FPVOS_END_LOST ? "Air unit lost" : "No air unit heard", "Waiting", -1);
+        join_status(c, "amber", was == FPVOS_END_LOST ? "Air unit lost" : was == FPVOS_END_STREAM || was == FPVOS_END_SETTING ? "Restarting radio" : "No air unit heard", "Waiting", -1);
         for (int empty = 0; !empty;) { /* what is queued is of the last link */
             pthread_mutex_lock(&c->q_mu);
             empty = c->rxq_head == c->rxq_tail;
@@ -3565,7 +3642,8 @@ again: /* here for every link of a session */
         join_pair_load(c, bind, ground, air, &have_ground, &have_air);
         join_link_new(c, fresh, ground, have_air && !bind ? air : NULL);
         /* (its place among the channels was measured before this link; without an air unit there is time to do it again) */
-        tuned = fpvos_radio_stock() == 0 && join_radio_up(c, &radio, &loaded, was != FPVOS_END_LOST || !c->levels.known);
+        (void)fpvos_tx_parse_region(reg_str, &radio.reg_blk, &radio.reg_auto, radio.reg_cc); /* FCC Power may be another now */
+        tuned = fpvos_radio_stock() == 0 && join_radio_up(c, &radio, &loaded, was == FPVOS_END_NO_AIR_UNIT || was == FPVOS_END_PAIRING || !c->levels.known);
         if (tuned) {
             pthread_mutex_lock(&c->rx_mu);
             fpvos_rx_destroy(c->rx); /* first: there is not the memory for two */
@@ -3573,7 +3651,11 @@ again: /* here for every link of a session */
             const int ready = join_receivers(c, &rcfg, width);
             pthread_mutex_unlock(&c->rx_mu);
             printf("join: the radio is ready again after %u ms\n", (unsigned)((join_now_us() - t0) / 1000u));
-            if (ready && !g_stop) goto again;
+            if (ready && !g_stop) {
+                __atomic_store_n(&c->reloading, JOIN_RELOAD_NONE, __ATOMIC_SEQ_CST);
+                if (__atomic_load_n(&c->reload_ask, __ATOMIC_SEQ_CST)) join_stop_link(c, FPVOS_END_SETTING); /* asked for meanwhile */
+                goto again;
+            }
         }
         if (!g_stop) c->end = tuned ? FPVOS_END_STREAM : FPVOS_END_RADIO;
     }
@@ -3654,7 +3736,12 @@ again: /* here for every link of a session */
     pthread_cond_destroy(&c->q_cv);
     pthread_mutex_destroy(&c->s_mu);
     pthread_mutex_destroy(&c->a_mu);
-    if (c->session) rc = c->end;
+    if (c->session) {
+        rc = c->end;
+        const int ask = __atomic_load_n(&c->reload_ask, __ATOMIC_SEQ_CST);
+        bind = fpvos_session_pairs(bind, c->end);
+        join_pair_note(c->end == FPVOS_END_STOPPED ? 0 : ask && ask != JOIN_ASK_RADIO ? ask : bind == bind_first ? 0 : bind ? JOIN_ASK_PAIR : JOIN_ASK_UNPAIR);
+    }
     free(fresh);
     free(c);
     return rc;
