@@ -23,6 +23,7 @@
 #define FPVOS_LINK_POWER    14u   /* "slot value" of a real receiver's reports */
 #define FPVOS_LINK_REPEAT   8u    /* replies a command goes into: one can get lost, and it is taken once by its number */
 #define FPVOS_LINK_NO_MCS   (-9)
+#define FPVOS_LINK_OTHERS   64u   /* packets in a row for another ground (0.2 s) before a link that was ours is over */
 
 typedef struct {
     uint8_t  ground[4], air[4];   /* our address and the air unit's */
@@ -31,7 +32,9 @@ typedef struct {
     uint8_t  channel;
     int      login;               /* the air unit has no link: report state 1 */
     uint32_t logins, links;       /* times it said so, times it took us */
-    int      foreign;             /* it does not serve our address */
+    int      foreign;             /* the one we hear has no link and is paired to another ground: there is nothing to say to it */
+    int      ours;                /* the one we know has shown that it serves us. Until then it is only remembered, and who is heard may be another */
+    uint32_t others;              /* packets in a row for another ground */
     uint8_t  seq, msg_no;
     uint32_t start_left, width_left, key_left, mode_left, power_left, low_left, set_left;
     uint8_t  start_no, key_no, mode_no, power_no, low_no, width;
@@ -131,6 +134,13 @@ static inline int fpvos_link_paired(const fpvos_link *l, const open8030_ap_full_
            open8030_ap_ext_allows_peer(&ext, l->ground);
 }
 
+/* It has a link with us: its slot is ours, or its video comes */
+static inline void fpvos_link_is_ours(fpvos_link *l) {
+    l->ours = 1;
+    l->foreign = 0;
+    l->others = 0u;
+}
+
 /* A packet from the air unit. Returns 1 if this began a login, 2 if it took us, else 0. */
 static inline int fpvos_link_heard(fpvos_link *l, const open8030_mac_packet *pkt) {
     open8030_ap_full_ctrl full;
@@ -145,6 +155,7 @@ static inline int fpvos_link_heard(fpvos_link *l, const open8030_mac_packet *pkt
 
     if (slot == 5u && (full.ext_bitmap & 1u) && full.length >= 43u && (b[32] & 1u) && !memcmp(b + 35, l->ground, 4u) &&
         l->have_air && !memcmp(full.peer_id, l->air, 4u)) {
+        fpvos_link_is_ours(l);
         if (!l->login) return 0;
         l->login = 0;
         l->links++;
@@ -154,9 +165,15 @@ static inline int fpvos_link_heard(fpvos_link *l, const open8030_mac_packet *pkt
     if (slot != 1u) return 0;
     if (!pairing) {
         open8030_ap_ext ext;
-        l->foreign = open8030_parse_ap_ext(b + 28, (size_t)full.length - 28u, full.slot_records[0], &ext) != 0 ||
-                     !open8030_ap_ext_allows_peer(&ext, l->ground);
-        if (l->foreign) return 0;
+        if (open8030_parse_ap_ext(b + 28, (size_t)full.length - 28u, full.slot_records[0], &ext) != 0 ||
+            !open8030_ap_ext_allows_peer(&ext, l->ground)) {
+            /* Without a link all air units look alike to the modem: this may be any one near, or ours, paired anew elsewhere */
+            if (l->others < FPVOS_LINK_OTHERS) l->others++;
+            if (!l->ours || l->others == FPVOS_LINK_OTHERS) l->foreign = 1, l->ours = 0;
+            return 0;
+        }
+        l->foreign = 0;
+        l->others = 0u;
     }
     memcpy(l->air, full.peer_id, 4u);
     l->have_air = 1;

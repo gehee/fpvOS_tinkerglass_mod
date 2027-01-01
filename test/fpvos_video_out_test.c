@@ -165,6 +165,11 @@ static void on_panel_at(int w, int h, int x, int y, int colour) {
     assert(is[0] == w && is[1] == h && is[2] == x && is[3] == y && is[4] == colour && !is[6]);
 }
 
+static void take_still(void *user, const uint8_t *nv12, int w, int h, int stride) {
+    assert(w == FPVOS_SLOT_W && h == FPVOS_SLOT_H && stride >= w);
+    *(int *)user = nv12[(size_t)stride * (size_t)(h / 2) + (size_t)w / 2];
+}
+
 /* What a HUD of our own uses: the layer over the video, Picture Size and the picture in a box */
 static void *layers(void *arg) {
     fpvos_video_out *v = arg;
@@ -183,6 +188,13 @@ static void *layers(void *arg) {
     assert(fpvos_video_slot(v, 0, 0, 0));
     whole(v, 1920, 1080, 10, 12);
     on_panel_at(1536, 864, 192, 108, 12);
+    /* a still of the picture, which stays where it is */
+    int colour = -1, got = 0;
+    assert(fpvos_video_still(v, take_still, &colour) == 0 && colour == -1);
+    whole(v, 1920, 1080, 10, 13);
+    for (int i = 0; i < 100 && !(got = fpvos_video_still(v, take_still, &colour)); i++) usleep(10000);
+    assert(got == 1 && colour == 13);
+    on_panel_at(1536, 864, 192, 108, 13);
     double camera_hz = 0, camera_s = 0, screen_hz = 0, screen_s = 0;
     fpvos_video_rates(v, &camera_hz, &camera_s, &screen_hz, &screen_s);
     fpvos_video_claim_keys(v, FPVOS_KEYS_MENU); /* with no lease: nothing */
@@ -217,7 +229,7 @@ int main(int argc, char **argv) {
         assert(pthread_create(&t, NULL, again, v) == 0 && pthread_join(t, NULL) == 0);
         fpvos_video_close(v);
         assert(waitpid(-1, NULL, 0) < 0); /* nothing is left behind */
-        fpvos_video_with_box(1);
+        fpvos_video_with_box(100);
         fpvos_video_picture_size(80);
         v = fpvos_video_open(FPVOS_CODEC_HEVC, 1920, 1080, 0, 0);
         assert(v);

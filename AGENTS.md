@@ -1,4 +1,4 @@
-# AGENTS.md — working in tinkerglass-mod-fpvos
+# AGENTS.md — working in fpvOS's TinkerGlass mod
 
 ## Hard rules
 
@@ -38,9 +38,9 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   service/open8030_mac.c test/open8030_mac_test.c -o /tmp/open8030_mac_test
 /tmp/open8030_mac_test
 
-# 2. Validate manifest, regenerate contract header, and build ARM64 release zip
-cd /path/to/tinkerglass
-./tg dev pack --dir=/path/to/tinkerglass-mod-fpvos
+# 2. Build the Goggles 3 ZIP with kestrel-gnd's library, and run every test (CONTRIBUTING.md)
+cd /path/to/fpvOS
+TINKERGLASS_MOD_SITE=/path/to/this/checkout TINKERGLASS_MOD_PIN=my-branch ./build.sh dji-goggles-3
 
 # 3. On-device hardware + live video-frame evaluation (after DSP/radio changes)
 python3 test/bench_eval.py --serial <SERIAL> --tg-dir /path/to/tinkerglass

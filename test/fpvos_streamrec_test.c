@@ -284,6 +284,28 @@ int main(int argc, char **argv)
     w.range_blocks = 7; CHECK(fpvos_ui_hud_link_warn(&w) == 1);
     w.range_blocks = 4; CHECK(fpvos_ui_hud_link_warn(&w) == 2);
     w.range_blocks = 11, w.frozen = 1; CHECK(fpvos_ui_hud_link_warn(&w) == 2);
+    { /* the red edge: frozen on a lost link, as long as the link is held, and settled anew after it */
+        fpvos_ui_hud_warning s = { 0 };
+        fpvos_ui_hud_data d = fpvos_ui_hud_none();
+        d.pictures = 1, d.range_blocks = 3;
+        CHECK(fpvos_ui_hud_warning_step(&s, &d, 1, 1000000u) == 0); /* a new link warns of nothing */
+        d.frozen = 1;
+        CHECK(fpvos_ui_hud_warning_step(&s, &d, 1, 2000000u) == 0);
+        d.frozen = 0;
+        CHECK(fpvos_ui_hud_warning_step(&s, &d, 1, 4000000u) == 0); /* settled, but the range has not been fine yet */
+        d.range_blocks = 11;
+        CHECK(fpvos_ui_hud_warning_step(&s, &d, 1, 4100000u) == 0);
+        d.range_blocks = 6;
+        CHECK(fpvos_ui_hud_warning_step(&s, &d, 1, 4200000u) == 1);
+        d.range_blocks = -1, d.frozen = 1; /* lost: no range any more, the last picture stands */
+        CHECK(fpvos_ui_hud_warning_step(&s, &d, 1, 5000000u) == 2);
+        CHECK(fpvos_ui_hud_warning_step(&s, &d, 0, 8000000u) == 0); /* the hold is over */
+        CHECK(fpvos_ui_hud_warning_step(&s, &d, 1, 9000000u) == 0); /* and the next link settles again */
+        fpvos_ui_hud_warning slow = { 0 }; /* no picture at all: 10 s; a range never fine: 15 s */
+        d = fpvos_ui_hud_none(), d.range_blocks = 3;
+        CHECK(fpvos_ui_hud_warning_step(&slow, &d, 1, 1000000u) == 0 && fpvos_ui_hud_warning_step(&slow, &d, 1, 11000000u) == 0);
+        CHECK(fpvos_ui_hud_warning_step(&slow, &d, 1, 16000000u) == 2);
+    }
     CHECK(access(req, F_OK) != 0);              /* no card: refused */
     CHECK(!fpvos_srec_active(r));
     CHECK(access(media, F_OK) != 0);            /* and nothing made where it should be */

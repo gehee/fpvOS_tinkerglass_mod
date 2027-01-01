@@ -9,3 +9,7 @@ build/
 /test/open8030_mac_test
 .DS_Store
 __pycache__/
+
+# kestrel-gnd as the builder leaves it here (fpvOS scripts/tinkerglass-mod.sh)
+/kestrel/
+/.local/

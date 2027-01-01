@@ -190,7 +190,7 @@ static void test_video_stream_records_and_framing(void) {
     h4[1] = (uint8_t)sum4;
     assert(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
     ar8030_stream_push(&vs, wire, off);
-    assert(vs.records == 4 && vs.air.known && vs.air.capture_us == 0x1000f4240ull && vs.air.sent_us == 17000u);
+    assert(vs.records == 4 && vs.air.known && vs.air.capture_us == 0x1000f4240ull && vs.air.encoded_us == 14000u && vs.air.sent_us == 17000u);
     assert(vs.mode.width == 1280u && vs.mode.height == 720u && vs.mode.fps == 90u);
     ar8030_stream_free(&vs);
 

@@ -85,6 +85,13 @@ static inline int fpvos_fault_again(fpvos_faults *f, uint64_t now_us) {
     return f->n <= FPVOS_FAULTS;
 }
 
+/* Whether the receiver loads the radio anew by itself, the screen staying ours. asked: the UI wants that, for pairing or the power. A radio that
+ * stopped: a few times shortly after one another, then the session starts the program again */
+static inline int fpvos_session_reloads(int code, int asked, fpvos_faults *radio, uint64_t now_us) {
+    if (code == FPVOS_END_STREAM) return fpvos_fault_again(radio, now_us);
+    return fpvos_session_relinks(code) || (code == FPVOS_END_SETTING && asked);
+}
+
 /* Whether a process holds a lock on the file. */
 static inline int fpvos_lock_held(const char *path) {
     const int fd = open(path, O_RDONLY | O_CLOEXEC);

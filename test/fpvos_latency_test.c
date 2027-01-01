@@ -79,6 +79,14 @@ int main(void) {
     fpvos_lat_arrived(&L, 2000000u, 1000500u, 18000u, 2009000u); /* whole: nothing to take out */
     assert(fpvos_lat_shown(&L, 2000000u, 14000u, 8000u) == 1 && L.last.worst[FPVOS_LAT_DECODER] == 14000u);
 
+    /* the wait for the air unit's radio is the radio's part, and the sum stays */
+    memset(&L, 0, sizeof L);
+    fpvos_lat_arrived(&L, 3000000u, 2000500u, 18000u, 3000000u);
+    fpvos_lat_note(&L, 2000500u, 0, 3000u);
+    assert(fpvos_lat_shown(&L, 3000000u, 5000u, 8000u) == 1);
+    assert(L.last.worst[FPVOS_LAT_AIR] == 15000u && L.last.worst[FPVOS_LAT_RADIO] == FPVOS_LAT_BURST_US + 3000u);
+    assert(L.last.worst[FPVOS_LAT_SUM] == 18000u + FPVOS_LAT_BURST_US + 5000u + 8000u);
+
     /* the HUD's figure: the last one stays when the status line has just cleared them, and goes once the caller says so */
     const int figure = fpvos_lat_figure(&L.last, -1);
     assert(figure > 0 && figure == (int)(fpvos_lat_ms(&L.last, FPVOS_LAT_SUM, 50u) + 0.5));

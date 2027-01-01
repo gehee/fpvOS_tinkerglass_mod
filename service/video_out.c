@@ -131,6 +131,10 @@ typedef struct {
 /* The decoded strips of one picture */
 typedef struct { void *fb[FPVOS_STRIPS_MAX]; uint64_t pts; unsigned have; } strip_set;
 
+enum { STILL_NONE, STILL_ASKED, STILL_DRAWN, STILL_THERE, STILL_READ, STILL_FAILED };
+
+static int g_picture = 100, g_box; /* percent, for the decoders opened from now on; g_box 0: no box */
+
 struct fpvos_video_out {
     int hide_fd;
     int ui_shown;       /* FPVOS_UI_*: what the lease lets the UI show over the picture */
@@ -184,7 +188,10 @@ struct fpvos_video_out {
     void *slot_frame[N_BIG_BUFS];
     int slot_busy[N_BIG_BUFS];
     uint32_t slot_freed[N_BIG_BUFS];
+    int slot_w, slot_h;
     int at_x, at_y;       /* where the layer is */
+    void *still;          /* a picture of the box's size for the CPU (fpvos_video_still) */
+    int still_is;         /* STILL_*; under mu */
 
     /* the panel locked to the camera; under mu but for `panel`, which is the refresh thread's */
     panel_out panel;
@@ -448,6 +455,20 @@ int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, con
     return overlay_push(v, argb, dirty);
 }
 
+int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb) {
+    if (!v || v->over_plane < 0) return -1;
+    *argb = v->over_va[v->over_next];
+    return v->over_next;
+}
+
+int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer) {
+    if (!v || v->over_plane < 0 || buffer != v->over_next) return -1;
+    v->over_next = (buffer + 1) % N_OVER_BUFS;
+    fpvos_ink_full(&v->over_stale[buffer]);
+    if (H.mem_sync && H.mem_sync(PTR(v->over[buffer], FRM_MEM), 1) != 0) return -1;
+    return H.push_frame(v->disp, v->over_plane, v->over[buffer]) == 0 ? 0 : -1;
+}
+
 static void gui_hide_end(int fd) {
     if (fd < 0) return;
     const char *run_root = getenv("TG_RUN_ROOT");
@@ -613,7 +634,7 @@ static void move_layer(fpvos_video_out *v, const void *fb) {
     int x = -1, y = -1;
     pthread_mutex_lock(&v->mu);
     for (int i = 0; i < N_BIG_BUFS; i++)
-        if (v->slot_frame[i] == fb) x = v->slot_x, y = v->slot_y;
+        if (v->slot_frame[i] == fb) x = (v->slot_x + (FPVOS_SLOT_W * g_box / 100 - v->slot_w) / 2) & ~1, y = v->slot_y;
     pthread_mutex_unlock(&v->mu);
     if (x < 0) {
         const int w = (int)U32(fb, FRM_W), h = (int)U32(fb, FRM_H);
@@ -946,6 +967,29 @@ int fpvos_video_slot(fpvos_video_out *v, int on, int x, int y) {
     return can;
 }
 
+/* The memory of one of our buffers as the CPU sees it. mu is held */
+static const uint8_t *buf_seen(const fpvos_video_out *v, const void *desc) {
+    for (int i = 0; i < v->buf_n; i++)
+        if (v->buf[i].desc == desc) return v->buf[i].va;
+    return NULL;
+}
+
+int fpvos_video_still(fpvos_video_out *v, void (*take)(void *user, const uint8_t *nv12, int w, int h, int stride), void *user) {
+    if (!v || !v->box) return -1;
+    pthread_mutex_lock(&v->mu);
+    const int r = v->engine && !v->engine_failed && v->still && v->still_is != STILL_FAILED ? 0 : -1, w = v->slot_w, h = v->slot_h;
+    if (!r && v->still_is == STILL_NONE) v->still_is = STILL_ASKED;
+    const uint8_t *at = !r && v->still_is == STILL_THERE ? buf_seen(v, v->still) : NULL;
+    if (at) v->still_is = STILL_READ;
+    pthread_mutex_unlock(&v->mu);
+    if (!at) return r;
+    take(user, at, w, h, align_up(w, STRIDE_ALIGN)); /* some ms, and no picture waits for it. The memory stays, whatever becomes of the buffer */
+    pthread_mutex_lock(&v->mu);
+    if (v->still_is == STILL_READ) v->still_is = STILL_NONE;
+    pthread_mutex_unlock(&v->mu);
+    return 1;
+}
+
 static void strips_fail(fpvos_video_out *v, const char *why) {
     if (!atomic_exchange(&v->strips_failed, 1)) fprintf(stderr, "video_out: strips: %s\n", why);
 }
@@ -1024,12 +1068,16 @@ static void *enlarge_worker(void *arg) {
         void *from = v->todo;
         v->todo = NULL;
         if (b >= 0) busy[b] = 1;
+        void *still = v->still_is == STILL_ASKED && !v->engine_failed ? v->still : NULL;
+        if (still) v->still_is = STILL_DRAWN;
         v->working++;
         pthread_mutex_unlock(&v->mu);
         const uint64_t pts = U64(from, FRM_PTS);
         int failed = 0;
+        /* `from` is still ours. If this fails, it is not tried again, and the picture goes on as ever */
+        const int no_still = still ? fpvos_enlarge_scaled(&v->enlarge, still, from, v->slot_w, v->slot_h) : 0;
         if (b >= 0) failed = v->enlarge.n == v->big_limit ? -1 :
-            fpvos_enlarge_scaled(&v->enlarge, to[b], from, slot ? FPVOS_SLOT_W : v->show_w, slot ? FPVOS_SLOT_H : v->show_h);
+            fpvos_enlarge_scaled(&v->enlarge, to[b], from, slot ? v->slot_w : v->show_w, slot ? v->slot_h : v->show_h);
         if (atomic_load(&v->stop)) { /* the display may be closed */
             pthread_mutex_lock(&v->mu);
             work_done(v);
@@ -1048,6 +1096,7 @@ static void *enlarge_worker(void *arg) {
         }
         pthread_mutex_lock(&v->mu);
         if (failed) v->engine_failed = 1;
+        if (still) v->still_is = no_still ? STILL_FAILED : STILL_THERE;
         work_done(v);
     }
     v->helpers--;
@@ -1073,7 +1122,7 @@ static void whole_frame(fpvos_video_out *v, void *desc) {
     }
 
     pthread_mutex_lock(&v->mu);
-    const int boxed = v->box && v->slot_on && !v->engine_failed;
+    const int boxed = v->box && (v->slot_on || v->still_is == STILL_ASKED) && !v->engine_failed;
     pthread_mutex_unlock(&v->mu);
     if (!v->big && !boxed) {
         picture_ready(v, desc, U64(desc, FRM_PTS), now);
@@ -1378,17 +1427,16 @@ int fpvos_video_submit_strip(fpvos_video_out *v, unsigned k, unsigned overlap, c
     return r;
 }
 
-static int g_picture = 100, g_box; /* for the decoders opened from now on */
 
 void fpvos_video_picture_size(int percent) { g_picture = percent; }
 
-void fpvos_video_with_box(int wanted) { g_box = wanted; }
+void fpvos_video_with_box(int percent) { g_box = percent; }
 
 /* What pictures of v->w x v->h, whole or in strips, become on the panel, and the 2D engine for that */
 static void output_size(fpvos_video_out *v) {
     const int big_w = fpvos_enlarge_width(v->w, v->h);
     const int smaller = g_picture < 100;
-    v->box = g_box;
+    v->box = g_box > 0;
     if ((big_w || v->strips_n || smaller || v->box) && v->big_limit && !v->engine)
         v->engine = fpvos_enlarge_open(&v->enlarge, g_hal_lib, big_w) == 0;
     v->enlarge.width = (uint32_t)big_w;
@@ -1402,12 +1450,15 @@ static void output_size(fpvos_video_out *v) {
 
 /* The pictures that the 2D engine makes, and its thread */
 static int output_start(fpvos_video_out *v) {
+    v->slot_h = FPVOS_SLOT_H * g_box / 100 & ~1;
+    v->slot_w = (v->w * 3 == v->h * 4 ? v->slot_h * 4 / 3 : FPVOS_SLOT_W * g_box / 100) & ~1; /* 4:3 stands in the middle of the box */
     for (int i = 0; v->big && i < N_BIG_BUFS; i++)
         if (!(v->big_frame[i] = make_shown(v, v->show_w, v->show_h))) return -1;
     for (int i = 0; v->strips_n && i < N_JOINED; i++)
         if (!(v->joined[i] = make_shown(v, v->w, v->h))) return -1;
     for (int i = 0; v->box && v->engine && i < N_BIG_BUFS; i++)
-        if (!(v->slot_frame[i] = make_shown(v, FPVOS_SLOT_W, FPVOS_SLOT_H))) return -1;
+        if (!(v->slot_frame[i] = make_shown(v, v->slot_w, v->slot_h))) return -1;
+    if (v->box && v->engine && !(v->still = make_shown(v, v->slot_w, v->slot_h))) return -1;
     if ((v->big || v->strips_n || (v->box && v->engine)) && !v->engine_runs) {
         if (start_helper(v, enlarge_worker) != 0) return -1;
         v->engine_runs = 1;
@@ -1577,6 +1628,8 @@ int fpvos_video_again(fpvos_video_out *v, int codec, int width, int height, int 
     retire(v, v->big_frame, N_BIG_BUFS);
     retire(v, v->slot_frame, N_BIG_BUFS);
     memset(v->slot_busy, 0, sizeof v->slot_busy);
+    retire(v, &v->still, 1);
+    v->still_is = STILL_NONE;
     memset(v->strm_busy, 0, sizeof v->strm_busy);
     memset(v->joined_busy, 0, sizeof v->joined_busy);
     memset(v->big_busy, 0, sizeof v->big_busy);

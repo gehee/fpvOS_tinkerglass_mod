@@ -68,6 +68,15 @@ static void policy(void) {
     fpvos_faults f = { 0 };
     for (int i = 1; i <= FPVOS_FAULTS; i++) assert(fpvos_fault_again(&f, 1000000u * (uint64_t)i));
     assert(!fpvos_fault_again(&f, 5000000u));
+
+    /* What only the radio is loaded anew for; one that keeps stopping is the session's */
+    fpvos_faults r = { 0 };
+    assert(fpvos_session_reloads(FPVOS_END_LOST, 0, &r, 1u) && fpvos_session_reloads(FPVOS_END_NO_AIR_UNIT, 0, &r, 1u) && !r.n);
+    assert(fpvos_session_reloads(FPVOS_END_SETTING, 1, &r, 1u) && !fpvos_session_reloads(FPVOS_END_SETTING, 0, &r, 1u));
+    assert(!fpvos_session_reloads(FPVOS_END_STOPPED, 1, &r, 1u) && !fpvos_session_reloads(FPVOS_END_RADIO, 0, &r, 1u) && !fpvos_session_reloads(FPVOS_END_DECODER, 1, &r, 1u));
+    for (int i = 1; i <= FPVOS_FAULTS; i++) assert(fpvos_session_reloads(FPVOS_END_STREAM, 0, &r, 10000000u * (uint64_t)i));
+    assert(!fpvos_session_reloads(FPVOS_END_STREAM, 0, &r, 40000000u) && fpvos_session_reloads(FPVOS_END_STREAM, 0, &r, 40000000u + FPVOS_FAULT_US));
+
     for (uint64_t t = 100000000u, i = 0; i < 20; i++, t += FPVOS_FAULT_US) assert(fpvos_fault_again(&f, t));
 }
 

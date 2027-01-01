@@ -3,7 +3,7 @@
  *
  * This program is also the receiver: started as `join --session ...` it takes the next step of $TEST_STEPS, one letter
  * per start: L the air unit is lost, C crash, R the radio does not start, V no 1080p,
- * M the air unit was told to go to CH 24, N nothing heard, S run until SIGTERM.
+ * P run until the UI's word on pairing, M the air unit was told to go to CH 24, N nothing heard, S run until SIGTERM.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -54,10 +54,13 @@ static int receiver(void) {
     size_t n = 0;
     for (; *e; e++) n += *e == 'l';
     const char step = n < strlen(steps) ? steps[n] : 'S';
-    note(getenv("TEST_BIND") ? 'b' : 'j');
+    note(getenv("TEST_BIND") ? 'b' : getenv("FPVOS_BIND_OVER") ? 'o' : 'j');
     if (step == 'R') return FPVOS_END_RADIO;
     assert(fpvos_radio_load(NULL, &g_stop) == 0);
     if (step == 'C') { signal(SIGSEGV, SIG_DFL); raise(SIGSEGV); }
+    char asked[200];
+    assert(fpvos_run_file(asked, sizeof asked, TG_FPVOS_PAIR_FILE) == 0);
+    while (step == 'P' && access(asked, F_OK) != 0) usleep(1000);
     while (step == 'S' && !g_stop) usleep(1000);
     assert(fpvos_radio_stock() == 0);
     if (step == 'M') {
@@ -67,7 +70,15 @@ static int receiver(void) {
         return FPVOS_END_LOST;
     }
     if (step == 'N') return FPVOS_END_NO_AIR_UNIT;
+    if (step == 'P') return FPVOS_END_SETTING;
     return step == 'L' ? FPVOS_END_LOST : step == 'V' ? FPVOS_END_NO_MODE : FPVOS_END_STOPPED;
+}
+
+static void put(const char *path, const char *text) { /* whole at once, for who looks for it */
+    char tmp[220];
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    FILE *f = fopen(tmp, "w");
+    assert(f && fputs(text, f) >= 0 && fclose(f) == 0 && rename(tmp, path) == 0);
 }
 
 static int has(const char *name) {
@@ -126,7 +137,34 @@ int main(int argc, char **argv) {
     char root[] = "/tmp/fpvos_super_XXXXXX", p[200];
     assert(mkdtemp(root));
     setenv("TG_RUN_ROOT", root, 1);
-    setenv("TG_DATA_DIR", root, 1);
+    char data[100];
+    snprintf(data, sizeof data, "%s/data", root);
+    assert(mkdir(data, 0755) == 0);
+    setenv("TG_DATA_DIR", data, 1);
+
+    /* no air unit was ever paired: it pairs, until that is called off; then never again by itself */
+    char asked[200];
+    assert(fpvos_run_file(asked, sizeof asked, TG_FPVOS_PAIR_FILE) == 0);
+    for (int c = '0'; c <= '2'; c += 2) { /* by Bind, or as its time was over: the next receiver is told */
+        pid_t p1 = start("PLS");
+        until("bl");
+        put(asked, c == '0' ? "0" : "2");
+        until(c == '0' ? "blsjlsjl" : "blsolsjl");
+        kill(p1, SIGTERM);
+        assert(end(p1) == 0 && !has(TG_FPVOS_PAIR_FILE));
+    }
+    char settings[200], pair_file[200];
+    snprintf(settings, sizeof settings, "%s/settings", root);
+    setenv("FPVOS_SETTINGS", settings, 1);
+    put(settings, TG_FPVOS_UI_KEY "=Reception HUD\n"); /* it has no Bind to call that off with */
+    pid_t p2 = start("S");
+    until("jl");
+    kill(p2, SIGTERM);
+    assert(end(p2) == 0);
+    unlink(settings);
+    unsetenv("FPVOS_SETTINGS");
+    snprintf(pair_file, sizeof pair_file, "%s/data/pair", root);
+    put(pair_file, "ground 01020304\nair 05060708\n");
 
     pid_t pid = start("LLS"); /* the air unit goes away twice, then the user ends it */
     until("jlsjlsjl");
@@ -134,6 +172,12 @@ int main(int argc, char **argv) {
     kill(pid, SIGTERM);
     assert(end(pid) == 0 && !strcmp(events(), "jlsjlsjls"));
     assert(!locked() && !has(TG_FPVOS_RADIO_FILE) && !has("status"));
+
+    put(asked, "1"); /* left by a session that was killed: not meant for this one */
+    pid = start("LS");
+    until("jlsjl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
 
     pid = start("LVLS"); /* no 1080p: on without asking, also after the next loss */
     until("jlsjlsjlsjl");
@@ -157,7 +201,7 @@ int main(int argc, char **argv) {
     char leave[200];
     assert(fpvos_run_file(leave, sizeof leave, TG_FPVOS_LEAVE_FILE) == 0);
     close(open(leave, O_WRONLY | O_CREAT, 0644)); /* an old one does not count */
-    snprintf(p, sizeof p, "%s/" TG_FPVOS_CONF_FILE, root);
+    snprintf(p, sizeof p, "%s/" TG_FPVOS_CONF_FILE, data);
     FILE *f = fopen(p, "w");
     assert(f && fputs("channel=24\n", f) >= 0 && fclose(f) == 0);
     g_pair = 1;

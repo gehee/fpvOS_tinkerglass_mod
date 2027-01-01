@@ -22,13 +22,10 @@
 #define FPVOS_UI_CMD_POWER   0x22u
 #define FPVOS_UI_CMD_STANDBY 0x23u
 
-/* The "HUD and menu" setting: is it the fpvOS one? `value`: up to its line's end. Automatic, and anything else, goes by the
- * goggles: it has run on the Goggles N3 only. */
-static inline int fpvos_ui_wanted(const char *value, int n3) {
+/* The "HUD and menu" setting: is it the fpvOS one? `value`: up to its line's end. Automatic, and anything else, is. */
+static inline int fpvos_ui_wanted(const char *value) {
     const size_t n = strcspn(value, "\r\n");
-    if (n == 5 && !memcmp(value, "fpvOS", 5)) return 1;
-    if (n == 13 && !memcmp(value, "Reception HUD", 13)) return 0;
-    return n3 != 0;
+    return n != 13 || memcmp(value, "Reception HUD", 13) != 0;
 }
 
 /* "key=value" pairs for the settings page */
@@ -111,6 +108,8 @@ static inline void fpvos_ui_rows_page(const int32_t before[FPVOS_ROW_COUNT], con
     if (now[FPVOS_ROW_PROFILE] != before[FPVOS_ROW_PROFILE])
         fpvos_ui_pair(p, TG_FPVOS_PROFILE_KEY, now[FPVOS_ROW_PROFILE] == FPVOS_PROFILE_LOW ? "Low latency" : now[FPVOS_ROW_PROFILE] == FPVOS_PROFILE_QUALITY ? "Quality" : "Balanced");
     if (now[FPVOS_ROW_SYNC] != before[FPVOS_ROW_SYNC]) fpvos_ui_pair(p, TG_FPVOS_SYNC_KEY, now[FPVOS_ROW_SYNC] ? "1" : "0");
+    if (now[FPVOS_ROW_FCC] != before[FPVOS_ROW_FCC]) fpvos_ui_pair(p, TG_FPVOS_FCC_POWER_KEY, now[FPVOS_ROW_FCC] ? "1" : "0");
+    if (now[FPVOS_ROW_TONES] != before[FPVOS_ROW_TONES]) fpvos_ui_pair(p, TG_FPVOS_TONES_KEY, now[FPVOS_ROW_TONES] ? "1" : "0");
 }
 
 static const uint8_t k_fpvos_ui_set_row[FPVOS_SETS] = {
@@ -122,7 +121,7 @@ static const uint8_t k_fpvos_ui_set_row[FPVOS_SETS] = {
 
 /* What the page says, as their fpvos_setting_*() read it */
 typedef struct {
-    int     width, max_mcs /* -1: no limit */, profile, sync, strips /* 1: off */, power /* mW */, low_power;
+    int     width, max_mcs /* -1: no limit */, profile, sync, strips /* 1: off */, power /* mW */, low_power, fcc, tones;
     int32_t air[FPVOS_SETS];
 } fpvos_ui_page;
 
@@ -135,6 +134,8 @@ static inline void fpvos_ui_page_want(const fpvos_ui_page *p, int32_t want[FPVOS
     want[FPVOS_ROW_STRIPS] = p->strips;
     want[FPVOS_ROW_PWR] = p->power;
     want[FPVOS_ROW_STANDBY] = p->low_power != 0;
+    want[FPVOS_ROW_FCC] = p->fcc != 0;
+    want[FPVOS_ROW_TONES] = p->tones != 0;
     for (int i = 0; i < FPVOS_SETS; i++) {
         const int row = k_fpvos_ui_set_row[i];
         if (row == FPVOS_ROW_MAX_KBPS || row == FPVOS_ROW_MAX_EXP || row == FPVOS_ROW_ANTIFLICKER || row == FPVOS_ROW_STRATEGY) want[row] = p->air[i];

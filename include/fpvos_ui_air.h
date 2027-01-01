@@ -52,6 +52,7 @@
 #define FPVOS_UI_AIR_PWR400      0x10u
 #define FPVOS_UI_AIR_MAXEXP      0x20u
 #define FPVOS_UI_AIR_ANTIFLICKER 0x40u
+#define FPVOS_UI_AIR_AR          0x80u /* command 0x47 */
 
 /* Feature bits of its version message */
 #define FPVOS_UI_FEAT_CAM_IMU    0x04u /* the camera's IMU samples come with the pictures */
@@ -85,6 +86,7 @@ typedef struct {
     uint8_t  strips;     /* the most strips a picture it sends, 0: not said */
     uint8_t  strips_now; /* and how many it sends now */
     char     camlock[12]; /* the fastest fps its camera can be held at to our timing (command 0x46), empty: not said */
+    uint32_t readout_us, exposure_us; /* the sensor's, as they are now; 0: not said */
     uint16_t camera;     /* FPVOS_UI_CAM_*: the settings it applies */
     uint16_t board;      /* 482: Lite, 472: Lite+, 4722: Nexus X5, 4861: GT Pro, 0: not said */
     char     model[32], os[24], version[24], radio_fw[16], sensor[24], radio[24], kernel[32];

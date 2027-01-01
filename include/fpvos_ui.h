@@ -1,7 +1,7 @@
 /*
  * fpvos_ui.h — the fpvOS UI of a session: its HUD, menu and Stats screen over the video, on the goggles' buttons. One thread
- * draws; the receiver feeds it what it knows and asks it what is to be done. Settings stay on the settings page: the menu
- * reads and writes that, and the session's own code takes it to the air unit.
+ * draws, another reads the buttons; the receiver feeds it what it knows and asks it what is to be done. Settings stay on
+ * the settings page: the menu reads and writes that, and the session's own code takes it to the air unit.
  *
  * With the UI off, fpvos_ui_start() returns NULL, and every call does nothing with that.
  *
@@ -23,6 +23,8 @@ typedef struct fpvos_ui fpvos_ui;
 /* What the receiver knows of the link, as the UI asks for it some times a second */
 typedef struct {
     int      linked, pairing, can_send;
+    int      restarting;    /* the radio is loaded anew: a new link after a loss or a stop, or what the menu asked for */
+    int      foreign;       /* the air unit heard is paired to another receiver: only Bind helps */
     int      searching;     /* the other channels are being listened on, as the menu asked */
     int      strips_failed; /* a number of strips that is not tried again, 0: none */
     int      quality;       /* 0..100 */
@@ -42,7 +44,7 @@ typedef struct {
     fpvos_osd_link  *osd;       /* the buzzer is on the preload's side */
     const char      *data_dir, *run_root;
     void           (*sample)(fpvos_ui_link *link, void *ctx);
-    void           (*act)(int what, void *ctx); /* FPVOS_UI_DO_*, from the UI's thread */
+    void           (*act)(int what, void *ctx); /* FPVOS_UI_DO_*, from a thread of the UI's; one at a time */
     void           (*latency)(void *ctx); /* hand the pictures shown since the last call to fpvos_ui_picture() */
     void            *ctx;
 } fpvos_ui_cfg;
@@ -54,7 +56,9 @@ enum {
     FPVOS_UI_DO_RESTART, /* start the video anew: Picture Size */
     FPVOS_UI_DO_PAIR,    /* open the pairing window */
     FPVOS_UI_DO_UNPAIR,  /* close it */
+    FPVOS_UI_DO_PAIR_OVER, /* the same, its time being over: the next receiver says that none was found */
     FPVOS_UI_DO_SEARCH,  /* look for the air unit on the other channels now; only listens */
+    FPVOS_UI_DO_RADIO,   /* load the radio anew: FCC Power */
 };
 
 /* The Picture Size that is kept, percent. The video output is given it before it opens. */
@@ -68,6 +72,8 @@ void fpvos_ui_stop(fpvos_ui *ui);
 int fpvos_ui_armed(const fpvos_ui *ui);
 /* 1: LEAD TIGHT is chosen in the menu */
 int fpvos_ui_lead_tight(const fpvos_ui *ui);
+/* 1: the air unit is to ask the flight controller for what AR needs (AR8030_CMD_AR), 0: not any more, -1: it was never to, on this link */
+int fpvos_ui_ar(const fpvos_ui *ui);
 
 /* The flight controller's OSD, and the air unit's messages as they come on the OSD port */
 void fpvos_ui_osd(fpvos_ui *ui, const ar8030_osd_screen *screen);

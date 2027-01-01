@@ -30,12 +30,11 @@ static fpvos_ui_menu_act cmd(uint8_t c, uint8_t len, int32_t v) {
 }
 
 static void wanted(void) {
-    CHECK(fpvos_ui_wanted("fpvOS\n", 0) == 1);
-    CHECK(fpvos_ui_wanted("Reception HUD\n", 1) == 0);
-    CHECK(fpvos_ui_wanted("Automatic", 1) == 1);
-    CHECK(fpvos_ui_wanted("Automatic", 0) == 0);
-    CHECK(fpvos_ui_wanted("", 1) == 1);
-    CHECK(fpvos_ui_wanted("", 0) == 0);
+    CHECK(fpvos_ui_wanted("fpvOS\n") == 1);
+    CHECK(fpvos_ui_wanted("Reception HUD\n") == 0);
+    CHECK(fpvos_ui_wanted("Reception HUD") == 0);
+    CHECK(fpvos_ui_wanted("Automatic") == 1);
+    CHECK(fpvos_ui_wanted("") == 1);
 }
 
 /* every value of every setting: the command their code sends for it becomes that setting's label on the page again */
@@ -77,7 +76,7 @@ static void others(void) {
 
 /* the rows without a command */
 static void rows(void) {
-    fpvos_ui_page p = { .width = 20, .max_mcs = -1, .profile = FPVOS_PROFILE_BALANCED, .sync = 1, .strips = 1, .power = 0, .low_power = 1 };
+    fpvos_ui_page p = { .width = 20, .max_mcs = -1, .profile = FPVOS_PROFILE_BALANCED, .sync = 1, .strips = 1, .power = 0, .low_power = 1, .tones = 1 };
     int32_t before[FPVOS_ROW_COUNT] = { 0 }, now[FPVOS_ROW_COUNT];
     fpvos_ui_page_want(&p, before);
     CHECK(before[FPVOS_ROW_WIDTH] == 20 && before[FPVOS_ROW_MAX_MCS] == 0 && before[FPVOS_ROW_STANDBY] == 1);
@@ -93,6 +92,14 @@ static void rows(void) {
     CHECK(out.n == 4);
     CHECK(has(&out, TG_FPVOS_WIDTH_KEY "=40 MHz") && has(&out, TG_FPVOS_MAX_MCS_KEY "=MCS 0"));
     CHECK(has(&out, TG_FPVOS_PROFILE_KEY "=Low latency") && has(&out, TG_FPVOS_SYNC_KEY "=0"));
+    memcpy(now, before, sizeof now); /* the goggles' own */
+    CHECK(before[FPVOS_ROW_FCC] == 0 && before[FPVOS_ROW_TONES] == 1);
+    now[FPVOS_ROW_FCC] = 1;
+    now[FPVOS_ROW_TONES] = 0;
+    fpvos_ui_rows_page(before, now, &out);
+    CHECK(out.n == 2 && has(&out, TG_FPVOS_FCC_POWER_KEY "=1") && has(&out, TG_FPVOS_TONES_KEY "=0"));
+    fpvos_ui_rows_page(now, before, &out);
+    CHECK(out.n == 2 && has(&out, TG_FPVOS_FCC_POWER_KEY "=0") && has(&out, TG_FPVOS_TONES_KEY "=1"));
     /* LEAD TIGHT is the menu's own: the page only says on and off, and only LEAD TIGHT is kept here */
     int32_t want[FPVOS_ROW_COUNT] = { [FPVOS_ROW_SYNC] = 2 };
     fpvos_ui_page_want(&p, want);

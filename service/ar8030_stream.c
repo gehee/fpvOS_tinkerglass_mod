@@ -175,7 +175,8 @@ static void take_times(ar8030_video_stream *s, const uint8_t *h) {
     s->air.known = h[AR8030_REC_TAG] == 'K' && (h[AR8030_REC_FEATURES] & AR8030_FEATURE_TIMES);
     s->air.capture_us = 0u;
     for (int i = 7; i >= 0; i--) s->air.capture_us = (s->air.capture_us << 8) | h[AR8030_REC_PTS + (unsigned)i];
-    s->air.sent_us = 10u * (le16(h + AR8030_REC_T_ENCODED) + le16(h + AR8030_REC_T_QUEUED));
+    s->air.encoded_us = 10u * le16(h + AR8030_REC_T_ENCODED);
+    s->air.sent_us = s->air.encoded_us + 10u * le16(h + AR8030_REC_T_QUEUED);
 }
 
 /* A strip is one whole access unit in one record: nothing to put together. */

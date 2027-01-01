@@ -31,6 +31,27 @@ static void test_info(void) {
     assert(!strcmp(p.air.modes, "1920x1080@60,1280x720@90"));
 }
 
+/* the sensor's exposure and readout: what each message says anew, and nothing that cannot be */
+static void test_sensor_times(void) {
+    static fpvos_ui_parser p;
+    static const struct {
+        const char *text;
+        uint32_t readout, exposure;
+    } k[] = {
+        { "readout=9600\nexposure=8300\n", 9600u, 8300u }, { "model=x\n", 0u, 0u },          { "readout=999\nexposure=0\n", 0u, 0u },
+        { "readout=40000\nexposure=200000", 40000u, 200000u }, { "readout=40001\nexposure=200001\n", 0u, 0u },
+        { "readout=\nexposure=12ms\n", 0u, 0u },         { "readout=99999999999999999999\nexposure=1\n", 0u, 1u },
+    };
+    fpvos_ui_air_init(&p);
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        const size_t n = strlen(k[i].text);
+        uint8_t m[7 + 80] = { 0xfe, 0xa5, 0, 0, (uint8_t)(n << 4), (uint8_t)(n >> 4), 0x50 };
+        memcpy(m + 7, k[i].text, n);
+        (void)fpvos_ui_air_push(&p, m, 7u + n);
+        assert(p.air.readout_us == k[i].readout && p.air.exposure_us == k[i].exposure);
+    }
+}
+
 /* the flight controller's answers, MSP v1 in one packet of the air unit's MSP stream */
 static void fc_say(fpvos_ui_parser *p, uint8_t func, const uint8_t *d, uint8_t n) {
     uint8_t m[7 + 6 + 64 + 5] = { 0xfe, 0xa5, 0, 0, 0, 0, 2, '$', 'M', '>' };
@@ -133,6 +154,7 @@ static void test_figures(void) {
 int main(void) {
     test_figures();
     test_info();
+    test_sensor_times();
     test_fc();
     test_long_screen();
     printf("fpvos_ui_air_test: ok\n");

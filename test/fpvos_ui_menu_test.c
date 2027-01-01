@@ -82,6 +82,16 @@ static void go(int right, const char *name) {
     assert(!"no such row");
 }
 
+/* the same on the goggles' side, by its tab */
+static void go_goggles(int tab, const char *name) {
+    m.stage = FPVOS_UI_MENU_CLOSED, m.side = 0, m.tab[0] = tab;
+    key(FPVOS_KEY_OK, 2);
+    fpvos_ui_menu_row rows[FPVOS_UI_MENU_ROWS];
+    const int n = fpvos_ui_menu_rows(&m, &w, tab, rows);
+    for (int i = 0; i < n && strcmp(rows[m.row].name, name); i++) key(FPVOS_KEY_DOWN, 1);
+    assert(!strcmp(rows[m.row].name, name));
+}
+
 static fpvos_ui_menu_act take_send(void) {
     fpvos_ui_menu_act a;
     while (fpvos_ui_menu_take(&m, &a))
@@ -96,7 +106,7 @@ static void test_unlinked(void) {
     int tabs[FPVOS_UI_MENU_SIDE_TABS];
     assert(fpvos_ui_menu_tabs(&m, &w, 0, tabs) == 5 && fpvos_ui_menu_tabs(&m, &w, 1, tabs) == 4);
     assert(find(FPVOS_TAB_RADIO, "Bind")->action);
-    assert(find(FPVOS_TAB_RADIO, "TX Power")->disabled && find(FPVOS_TAB_VIDEO, "Video Mode")->disabled);
+    assert(!find(FPVOS_TAB_RADIO, "TX Power") && find(FPVOS_TAB_VIDEO, "Video Mode")->disabled); /* as fpvOS: with a link */
     key(FPVOS_KEY_DOWN, 1); /* with no menu, down is DJI's: its quick bar */
     assert(m.stage == FPVOS_UI_MENU_CLOSED);
     key(FPVOS_KEY_OK, 2); /* the air unit's side opens on RADIO */
@@ -113,19 +123,18 @@ static void test_unlinked(void) {
     w.can_send = 0;
     assert(find(FPVOS_TAB_RADIO, "Bind")->disabled);
     assert(find(FPVOS_TAB_RADIO, "Find Air Unit")->action); /* it only listens */
-    w.can_send = 1, w.linked = 1; /* linked: Bind is there, greyed, and says why */
-    const fpvos_ui_menu_row *r = find(FPVOS_TAB_RADIO, "Bind");
-    assert(r->disabled && !r->action && !strcmp(r->reason, "Shut down the air unit first."));
+    w.can_send = 1, w.linked = 1;
+    assert(!find(FPVOS_TAB_RADIO, "Bind") && find(FPVOS_TAB_RADIO, "TX Power"));
 }
 
 static void test_rows(void) {
     start();
     w.linked = w.can_send = 1;
     assert(find(FPVOS_TAB_VIDEO, "Video Mode")->disabled);
-    assert(find(FPVOS_TAB_VIDEO, "Strips")->disabled);
+    assert(!find(FPVOS_TAB_VIDEO, "Strips") && !find(FPVOS_TAB_VIDEO, "Aspect Ratio")); /* only where the air unit has them */
     p1();
     assert(p.air.have_info && p.air.have_settings && p.air.strips == 4);
-    assert(!strcmp(find(FPVOS_TAB_VIDEO, "Video Mode")->value, "1080p60"));
+    assert(!strcmp(find(FPVOS_TAB_VIDEO, "Video Mode")->value, "1080p 60 fps"));
     assert(!strcmp(find(FPVOS_TAB_VIDEO, "Field of View")->value, "100%"));
     assert(find(FPVOS_TAB_VIDEO, "Scene")->disabled);       /* the P1 has none */
     assert(find(FPVOS_TAB_VIDEO, "Focus Mode")->disabled); /* not listed */
@@ -136,8 +145,8 @@ static void test_rows(void) {
 
     fpvos_ui_menu_choices c;
     fpvos_ui_menu_list(&m, &w, FPVOS_ROW_MODE, &c);
-    assert(c.n == 4 && !strcmp(c.label[0], "1080p120") && !strcmp(c.label[1], "1080p100") && !strcmp(c.label[2], "1080p60") &&
-           !strcmp(c.label[3], "720p60") && c.current == 2);
+    assert(c.n == 4 && !strcmp(c.label[0], "1080p 120 fps") && !strcmp(c.label[1], "1080p 100 fps") && !strcmp(c.label[2], "1080p 60 fps") &&
+           !strcmp(c.label[3], "720p 60 fps") && c.current == 2);
     fpvos_ui_menu_list(&m, &w, FPVOS_ROW_PWR, &c);
     assert(c.n == 4 && !strcmp(c.label[0], "25mW") && !strcmp(c.label[3], "200mW") && c.current == 0);
     fpvos_ui_menu_list(&m, &w, FPVOS_ROW_WB, &c);
@@ -162,12 +171,18 @@ static void test_rows(void) {
 static void test_choice_lists(void) {
     start();
     fpvos_ui_menu_choices c;
-    static const int off_on[] = { FPVOS_ROW_DEBUG, FPVOS_ROW_ALERT_GOGGLES, FPVOS_ROW_ALERT_KEY, FPVOS_ROW_ALERT_PAIR,
-                                  FPVOS_ROW_ALERT_START, FPVOS_ROW_REC_ARM, FPVOS_ROW_CROSSHAIR };
+    static const int off_on[] = { FPVOS_ROW_DEBUG, FPVOS_ROW_REC_ARM, FPVOS_ROW_CROSSHAIR };
     for (unsigned i = 0; i < sizeof off_on / sizeof off_on[0]; i++) {
         fpvos_ui_menu_list(&m, &w, off_on[i], &c);
         assert(c.n == 2 && !strcmp(c.label[0], "OFF") && !strcmp(c.label[1], "ON"));
     }
+    static const int beeps[] = { FPVOS_ROW_ALERT_GOGGLES, FPVOS_ROW_ALERT_KEY, FPVOS_ROW_ALERT_PAIR, FPVOS_ROW_ALERT_START };
+    for (unsigned i = 0; i < sizeof beeps / sizeof beeps[0]; i++) {
+        fpvos_ui_menu_list(&m, &w, beeps[i], &c);
+        assert(c.n == 2 && !strcmp(c.label[0], "OFF") && !strcmp(c.label[1], "BEEP"));
+    }
+    fpvos_ui_menu_list(&m, &w, FPVOS_ROW_HUD_UP, &c);
+    assert(c.n == 21 && !strcmp(c.label[0], "DOWN 20%") && !strcmp(c.label[10], "0%") && !strcmp(c.label[20], "UP 20%") && c.current == 10);
     fpvos_ui_menu_list(&m, &w, FPVOS_ROW_HUD, &c);
     assert(c.n == 4 && !strcmp(c.label[3], "ARENA FULL"));
     fpvos_ui_menu_list(&m, &w, FPVOS_ROW_PICTURE, &c);
@@ -184,10 +199,42 @@ static void test_choice_lists(void) {
     w.recording = 0;
 }
 
+/* the rows both have, by fpvOS's names and in its order (kestrel-gnd ui/menu_rows.cpp); this mod's own come after them */
+static void test_as_fpvos(void) {
+    static const struct { int tab; const char *names[24]; } tabs[] = {
+        { FPVOS_TAB_HUD, { "HUD Style", "Betaflight OSD", "Canopy Voltage", "Clock", "Dynamic HUD", "Trick Score", "Trick Library" } },
+        { FPVOS_TAB_DISPLAY, { "Screen Mode", "Theme", "Background Video", "Picture Size", "UI Scaling", "HUD Height", "HUD Inset", "No Signal",
+                               "ADVANCED", "Calibrate Screen", "Refresh Sync", "Frame Mode" } },
+        { FPVOS_TAB_DVR, { "Source", "Recording", "Record on Arm", "Audio Record", "Wind Filter", "Gallery", "Folder", "Space Left",
+                           "USB Storage", "Format SD Card" } },
+        { FPVOS_TAB_ALERTS, { "AIR UNIT", "Battery", "GROUND UNIT", "Battery", "Battery Type", "Battery Cells", "Voltage Offset", "OTHER",
+                              "Link", "Recording", "Key Press", "Pairing Tones", "Startup Tone", "All Tones" } },
+        { FPVOS_TAB_SYSTEM, { "WiFi", "RC Stick control", "Debug", "WHERE YOU FLY", "Amateur Licence", "Area", "Country", "INFO", "Build",
+                              "Version", "Decoder", "Stats", "DJI GOGGLES", "FCC Power", "Exit to DJI" } },
+        { FPVOS_TAB_VIDEO, { "Video Mode", "Aspect Ratio", "Strips", "Image", "Rotate", "Focus Mode" } },
+        { FPVOS_TAB_RADIO, { "Channel", "Channel Hop", "TX Power Mode", "TX Power", "Max MCS", "Max Bandwidth", "VRX Radio Firmware",
+                             "Radio Priority", "Auto Standby" } },
+    };
+    start();
+    w.linked = w.can_send = 1;
+    p1();
+    fpvos_ui_menu_row rows[FPVOS_UI_MENU_ROWS];
+    for (unsigned i = 0; i < sizeof tabs / sizeof tabs[0]; i++) {
+        const int n = fpvos_ui_menu_rows(&m, &w, tabs[i].tab, rows);
+        for (int k = 0; tabs[i].names[k]; k++) assert(k < n && !strcmp(rows[k].name, tabs[i].names[k]));
+        for (int k = 0; k < n; k++) assert(rows[k].heading || rows[k].help || rows[k].reason); /* each says what it does */
+    }
+    assert(strcmp(find(FPVOS_TAB_ALERTS, "Recording")->help, find(FPVOS_TAB_DVR, "Recording")->help)); /* one name, two rows */
+    go(0, "Image"); /* down to the camera's settings */
+    key(FPVOS_KEY_OK, 1);
+    const int n = fpvos_ui_menu_rows(&m, &w, FPVOS_TAB_VIDEO, rows);
+    assert(m.row < n && !strcmp(rows[m.row].name, "EV") && m.stage == FPVOS_UI_MENU_BROWSE);
+}
+
 static void test_info_rows(void) {
     start();
     w.linked = w.can_send = 1;
-    assert(!strcmp(find(FPVOS_TAB_INFO, "HW Version")->value, "--") && !strcmp(find(FPVOS_TAB_INFO, "SN")->value, "--"));
+    assert(!strcmp(find(FPVOS_TAB_INFO, "HW Version")->value, "-.-") && !strcmp(find(FPVOS_TAB_INFO, "SN")->value, "--------"));
     /* a stock version message (after the command byte: chip ID, hw, -, -, -, three LE16), then its settings */
     static const uint8_t version[20] = { 0x56, 0x34, 0x12, 0x00, 0x21, 0, 0, 0, 1, 0, 2, 0, 3, 0 };
     uint8_t set[60] = { 0 };
@@ -202,13 +249,13 @@ static void test_info_rows(void) {
     message(0x50u, (const uint8_t *)info, sizeof info - 1u);
     assert(!strcmp(find(FPVOS_TAB_INFO, "Radio Driver")->value, "ar_libre 1.4"));
     assert(!strcmp(find(FPVOS_TAB_INFO, "Kernel")->value, "4.9"));
-    assert(strstr(find(FPVOS_TAB_INFO, "Capabilities")->value, "Exposure Cap"));
+    assert(strstr(find(FPVOS_TAB_INFO, "Capabilities")->list, "Exposure Cap"));
     assert(!strcmp(find(FPVOS_TAB_SERIAL, "Receiving")->value, "NOTHING"));
     p.air.serial_live = 1;
     assert(!strcmp(find(FPVOS_TAB_SERIAL, "Receiving")->value, "MSP"));
     p.air.serial_frames = 90, p.air.serial_fps = 30, p.air.serial_bytes = 4096, p.air.serial_bps = 1536;
-    assert(!strcmp(find(FPVOS_TAB_SERIAL, "Frames")->value, "90 (30/s)"));
-    assert(!strcmp(find(FPVOS_TAB_SERIAL, "Data")->value, "4 KB (1.5 KB/s)"));
+    assert(!strcmp(find(FPVOS_TAB_SERIAL, "Frames")->value, "90  (30/s)"));
+    assert(!strcmp(find(FPVOS_TAB_SERIAL, "Data")->value, "1.5 KB/s"));
     assert(find(FPVOS_TAB_SYSTEM, "Build")->value[0] != '-');
 }
 
@@ -270,7 +317,9 @@ static void test_live(void) {
     start();
     fpvos_ui_menu_act a;
     m.side = 0, m.tab[0] = FPVOS_TAB_DISPLAY;
-    key(FPVOS_KEY_OK, 3); /* open, unfold, edit Theme */
+    key(FPVOS_KEY_OK, 2); /* open, unfold */
+    key(FPVOS_KEY_DOWN, 1);
+    key(FPVOS_KEY_OK, 1); /* edit Theme, the row after Screen Mode */
     assert(m.stage == FPVOS_UI_MENU_EDIT);
     key(FPVOS_KEY_DOWN, 1);
     assert(m.want[FPVOS_ROW_THEME] == 1 && !fpvos_ui_menu_take(&m, &a));
@@ -280,7 +329,9 @@ static void test_live(void) {
     key(FPVOS_KEY_UP, 1);
     fpvos_ui_menu_close(&m, &w);
     assert(m.stage == FPVOS_UI_MENU_CLOSED && m.want[FPVOS_ROW_THEME] == 0);
-    key(FPVOS_KEY_OK, 3);
+    key(FPVOS_KEY_OK, 2);
+    key(FPVOS_KEY_DOWN, 1);
+    key(FPVOS_KEY_OK, 1);
     key(FPVOS_KEY_DOWN, 1);
     key(FPVOS_KEY_OK, 1);
     assert(m.want[FPVOS_ROW_THEME] == 1 && fpvos_ui_menu_take(&m, &a) && a.type == FPVOS_ACT_SAVE);
@@ -313,6 +364,8 @@ static void test_armed_lock(void) {
     static const struct { int tab; const char *name; } rows[] = { { FPVOS_TAB_VIDEO, "Video Mode" }, { FPVOS_TAB_VIDEO, "Aspect Ratio" },
         { FPVOS_TAB_RADIO, "Channel" }, { FPVOS_TAB_RADIO, "Max Bandwidth" }, { FPVOS_TAB_DVR, "Source" } };
     start();
+    w.linked = w.can_send = 1;
+    p1();
     w.armed = 1;
     for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; i++) assert(find(rows[i].tab, rows[i].name)->disabled);
     assert(!strcmp(find(FPVOS_TAB_RADIO, "Max Bandwidth")->reason, "Disarm first."));
@@ -344,6 +397,34 @@ static void test_stats(void) {
     w.armed = 1;
     fpvos_ui_menu_tick(&m, &w);
     assert(!m.stats_open && m.stage == FPVOS_UI_MENU_CLOSED);
+}
+
+/* The goggles' own rows: Exit asks once, FCC Power is a setting; neither while armed, or armed until the link was lost */
+static void test_dji_goggles(void) {
+    fpvos_ui_menu_act a;
+    start();
+    go_goggles(FPVOS_TAB_SYSTEM, "Exit to DJI");
+    key(FPVOS_KEY_OK, 1);
+    assert(fpvos_ui_menu_take(&m, &a) && a.type == FPVOS_ACT_EXIT && !fpvos_ui_menu_take(&m, &a));
+    go_goggles(FPVOS_TAB_SYSTEM, "FCC Power");
+    key(FPVOS_KEY_OK, 1);
+    key(FPVOS_KEY_DOWN, 1);
+    assert(m.want[FPVOS_ROW_FCC] == 0); /* not before OK */
+    key(FPVOS_KEY_OK, 1);
+    assert(m.want[FPVOS_ROW_FCC] == 1 && !strcmp(find(FPVOS_TAB_SYSTEM, "FCC Power")->value, "ON"));
+    while (fpvos_ui_menu_take(&m, &a)) assert(a.type == FPVOS_ACT_SAVE);
+    for (int lost = 0; lost < 2; lost++) {
+        w.linked = w.armed = !lost, w.bind_armed = lost;
+        go_goggles(FPVOS_TAB_SYSTEM, "Exit to DJI");
+        assert(find(FPVOS_TAB_SYSTEM, "Exit to DJI")->disabled && find(FPVOS_TAB_SYSTEM, "FCC Power")->disabled);
+        key(FPVOS_KEY_OK, 1);
+        assert(!fpvos_ui_menu_take(&m, &a));
+    }
+    /* BACK out of the menu, and once more: nothing is asked */
+    start();
+    go_goggles(FPVOS_TAB_SYSTEM, "Exit to DJI");
+    key(FPVOS_KEY_BACK, 4);
+    assert(m.stage == FPVOS_UI_MENU_CLOSED && !fpvos_ui_menu_take(&m, &a));
 }
 
 /* Where You Fly: an area lands on a country and zone, and the zone is kept by name */
@@ -403,20 +484,22 @@ static void test_alerts(void) {
     assert(back.want[FPVOS_ROW_CLOCK] == 4 && back.want[FPVOS_ROW_HUD_UP] == 8 && back.want[FPVOS_ROW_HUD_SCALE] == 7);
 }
 
-/* RADIO: Max MCS and Link Profile are the goggles' own, also with nothing linked, and are kept */
+/* RADIO: Max MCS and Radio Priority are the goggles' own, listed with a link as fpvOS's are, and are kept */
 static void test_link_rows(void) {
     start();
-    assert(!strcmp(find(FPVOS_TAB_RADIO, "Max MCS")->value, "Auto") && !strcmp(find(FPVOS_TAB_RADIO, "Link Profile")->value, "BALANCED"));
-    go(0, "Max MCS");
+    assert(!find(FPVOS_TAB_RADIO, "Max MCS"));
+    w.linked = w.can_send = 1;
+    assert(!strcmp(find(FPVOS_TAB_RADIO, "Max MCS")->value, "AUTO") && !strcmp(find(FPVOS_TAB_RADIO, "Radio Priority")->value, "BALANCED"));
+    go(1, "Max MCS");
     key(FPVOS_KEY_OK, 1);
     key(FPVOS_KEY_DOWN, 2);
     key(FPVOS_KEY_OK, 1);
     assert(m.want[FPVOS_ROW_MAX_MCS] == 6);
-    go(0, "Link Profile");
+    go(1, "Radio Priority");
     key(FPVOS_KEY_OK, 1);
     key(FPVOS_KEY_DOWN, 1);
     key(FPVOS_KEY_OK, 1);
-    assert(m.want[FPVOS_ROW_PROFILE] == 2 && !strcmp(find(FPVOS_TAB_RADIO, "Link Profile")->value, "QUALITY"));
+    assert(m.want[FPVOS_ROW_PROFILE] == 2 && !strcmp(find(FPVOS_TAB_RADIO, "Radio Priority")->value, "BITRATE"));
     char text[1024];
     assert(fpvos_ui_menu_save(&m, text, sizeof text) > 0 && strstr(text, "max_mcs=6\n") && strstr(text, "link_profile=2\n"));
 }
@@ -425,7 +508,7 @@ static void test_link_rows(void) {
  * choice is kept, for the link-up configuration and an air unit that reports another */
 static void test_strategy_row(void) {
     start();
-    assert(find(FPVOS_TAB_RADIO, "Video Strategy")->disabled);
+    assert(!find(FPVOS_TAB_RADIO, "Video Strategy"));
     w.linked = w.can_send = 1;
     p1();
     assert(!strcmp(find(FPVOS_TAB_RADIO, "Video Strategy")->value, "RACE"));
@@ -462,6 +545,24 @@ static void test_strategy_row(void) {
 }
 
 /* Bind: no pairing window while armed, or armed a moment ago with the link lost */
+/* BACK stops a pairing with the menu closed, and only a pairing; in the menu it goes back as ever */
+static void test_back_cancels_pairing(void) {
+    fpvos_ui_menu m;
+    fpvos_ui_menu_act a;
+    fpvos_ui_menu_world w = { .binding = 1, .bind_s = 60 };
+    fpvos_ui_menu_init(&m);
+    while (fpvos_ui_menu_take(&m, &a)) {}
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_BACK);
+    assert(fpvos_ui_menu_take(&m, &a) && a.type == FPVOS_ACT_BIND && m.stage == FPVOS_UI_MENU_CLOSED);
+    assert(!fpvos_ui_menu_take(&m, &a));
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_OK);
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_BACK);
+    assert(m.stage == FPVOS_UI_MENU_CLOSED && !fpvos_ui_menu_take(&m, &a));
+    w.binding = 0;
+    fpvos_ui_menu_key(&m, &w, FPVOS_KEY_BACK);
+    assert(m.stage == FPVOS_UI_MENU_CLOSED && !fpvos_ui_menu_take(&m, &a));
+}
+
 static void test_bind_armed(void) {
     start();
     w.can_send = 1;
@@ -471,11 +572,11 @@ static void test_bind_armed(void) {
     w.binding = 1; /* an open window can still be closed */
     w.bind_s = 87;
     const fpvos_ui_menu_row *r = find(FPVOS_TAB_RADIO, "Bind");
-    assert(!r->disabled && r->action && !strcmp(r->value, "OK: CANCEL") && !strcmp(r->reason, "Binding: 87 seconds remaining."));
+    assert(!r->disabled && r->action && !strcmp(r->value, "CANCEL") && !strcmp(r->reason, "Binding: 87 seconds remaining."));
     w.binding = w.bind_armed = 0;
     w.bind_state = FPVOS_BIND_FAILED;
     r = find(FPVOS_TAB_RADIO, "Bind");
-    assert(r->action && !strcmp(r->value, "OK: BIND") && !strcmp(r->reason, "No air unit found. Press OK to retry."));
+    assert(r->action && !strcmp(r->value, "START") && !strcmp(r->reason, "No air unit found. Press OK to retry."));
     w.bind_state = FPVOS_BIND_IDLE;
     assert(!find(FPVOS_TAB_RADIO, "Bind")->reason);
 }
@@ -509,6 +610,7 @@ static void test_air_units(void) {
 }
 
 int main(void) {
+    test_back_cancels_pairing();
     test_bind_armed();
     test_air_units();
     test_strategy_row();
@@ -517,6 +619,8 @@ int main(void) {
     test_rows();
     test_choice_lists();
     test_region();
+    test_as_fpvos();
+    test_dji_goggles();
     test_info_rows();
     test_send();
     test_kept();

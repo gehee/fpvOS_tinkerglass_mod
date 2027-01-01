@@ -37,7 +37,7 @@ static int idle(fpvos_ui_hud *h, uint32_t *px, const char *dir) {
     static const struct { const char *head, *tail, *name; int side, theme; } shot[] = {
         { "HD ", "Ready", "10-idle.ppm", -1, 0 },          { "Searching ", "CH 9", "11-searching.ppm", -1, 1 },
         { "", "", "12-pairing.ppm", 1, 4 },
-        { "", "", "12b-bound.ppm", -1, 0 },
+        { "", "", "12b-bound.ppm", -1, 0 }, { "", "", "12c-not-found.ppm", -1, 0 },
     };
     for (size_t i = 0; i < sizeof shot / sizeof *shot; i++) {
         fpvos_ui_hud_data d = none;
@@ -45,8 +45,9 @@ static int idle(fpvos_ui_hud *h, uint32_t *px, const char *dir) {
         fpvos_ui_hud_draw(h, px, &d, shot[i].theme, 90000000u + 1000000u * i);
         fpvos_ui_hud_draw(h, px, &d, shot[i].theme, 90500000u + 1000000u * i);
         fpvos_ui_hud_backdrop(h, px, shot[i].theme, 255, shot[i].side, shot[i].head, shot[i].tail);
-        if (i == 2) fpvos_ui_hud_lock(h, px, shot[i].theme, 3.1f, -1, "BINDING", "Push the bind button on the air unit");
+        if (i == 2) fpvos_ui_hud_lock(h, px, shot[i].theme, 3.1f, -1, "BINDING   87s", "Push the bind button on the air unit  -  BACK to cancel");
         if (i == 3) fpvos_ui_hud_lock(h, px, shot[i].theme, 3.1f, 0.8f, "BOUND", "1A:2B:3C:4D   saved");
+        if (i == 4) fpvos_ui_hud_lock(h, px, shot[i].theme, 3.1f, -1, "NO AIR UNIT FOUND", "Push the bind button on the air unit");
         if (write_ppm_in(dir, shot[i].name, px)) return 1;
     }
     return 0;
@@ -160,7 +161,7 @@ int main(int argc, char **argv) {
         char path[512];
         fpvos_ui_hud_draw(h, px, &d, th, 10000000u);
         fpvos_ui_hud_draw(h, px, &d, th, 20000000u); /* past the link sweep */
-        fpvos_ui_hud_osd(h, h, FPVOS_OSD_HD, px, &osd);
+        fpvos_ui_hud_osd(h, FPVOS_OSD_HD, px, &osd);
         snprintf(path, sizeof path, "%s/hud-%s.ppm", argv[2], fpvos_ui_hud_theme_name(th));
         if (write_ppm(path, px)) return 1;
     }
