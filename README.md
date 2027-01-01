@@ -2,14 +2,14 @@
 
 <img src="docs/images/logo.svg" alt="fpvOS for tinkerglass" width="460">
 
-### fpvOS air units on the DJI Goggles 3 and Goggles N3, with nothing plugged in
+### fpvOS air units on the DJI Goggles 3, with nothing plugged in
 
 The goggles' own radio receives the video. No receiver module, no PC, nothing to solder.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/bkleiner/tinkerglass-mod-fpvos/ci.yml?branch=main&label=CI)](https://github.com/bkleiner/tinkerglass-mod-fpvos/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/gehee/fpvOS_tinkerglass_mod/ci.yml?branch=main&label=CI)](https://github.com/gehee/fpvOS_tinkerglass_mod/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-informational)](LICENSE)
 
-[What works](#what-works) · [Install](#install) · [Fly](#fly) · [Options](#options) · [Known problems](#known-problems) · [Develop](#developing-locally)
+[What works](#what-works) · [Install](#install) · [Fly](#fly) · [Options](#options) · [Known problems](#known-problems) · [Develop](CONTRIBUTING.md)
 
 </div>
 
@@ -19,74 +19,54 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receive
 [fpvOS](https://github.com/gehee/fpvOS) / [Open8030](https://github.com/gehee/Open8030) digital FPV links.
 **FPVOS** becomes one more aircraft in the goggles' Select Aircraft menu.
 
+This is fpvOS's own copy of [bkleiner's mod](https://github.com/bkleiner/tinkerglass-mod-fpvos), whose radio, video and session it has.
+What is different here: the HUD, the menus and the pages are [kestrel-gnd](https://github.com/gehee/kestrel-gnd)'s, the same code as on
+fpvOS's receivers, and fpvOS's builder makes the package. Both have the mod id `fpvos`: **only one of them can be installed.**
+
 > [!WARNING]
-> **Early alpha.** It has flown a few short flights, with one kind of air unit. The picture can break up or freeze.
+> **Early alpha, for testers and developers.** This version has run on the bench, on one pair of goggles. It has not flown.
+> The picture can break up or freeze.
 > Fly only where losing it does no harm, and never beyond line of sight.
+>
+> **Goggles that break cannot be repaired by us.** The Goggles 3 have no recovery partition and no known way to load their firmware again.
+> TinkerGlass installs mods on the goggles' system partition. Read its
+> [safety notes](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md) first, and do not install this on goggles you cannot do without.
 >
 > **The goggles transmit on 5.8 GHz during a session**, as the air unit needs their replies. Have an antenna on every port before
 > you power them, and keep to the rules for radio where you are.
 
 ## What works
 
-- **Goggles:** DJI Goggles 3 (`zv902`), firmware `01.00.1600`. DJI Goggles N3 (`zv300`), firmware `01.00.0900`: experimental, see [below](#goggles-n3)
-- **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
-- **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
+- **Goggles:** DJI Goggles 3 (`zv902`) with firmware `01.00.1600`, and no other firmware. The Goggles N3 are not built here at the moment
+- **Air unit:** BETAFPV P1 and Caddx Ascent Lite+, both with fpvOS. **An air unit with two antennas, such as the Ascent GT Pro 4W, does not pair yet**
+- **Video:** Up to 100 pictures a second. The menu offers the modes your air unit has
 - **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal, all four antennas
 - **On screen:** The flight controller's OSD, and the fpvOS HUD, with its own menu and Stats screen. Or a small reception HUD: antennas, channel, signal, goggles battery
 - **Recording:** To the SD card, also by itself from arming to disarming
+- **AR games:** fpvOS's own, off until you turn them on in **HUD > AR Games**. They need a GPS and a barometer on the quad, a 16:9 picture and
+  Picture Size 100 %, and have no sound. Not flown with these goggles yet
 - **Settings:** Channel, video mode, air unit power, camera, bitrate and more, all from the goggles
 
 ### Goggles N3
 
-The N3 is supported as an **experimental** build. It has run on one pair of goggles, on the bench, and is not in the releases yet.
-
-| | Goggles 3 | Goggles N3 |
-|---|---|---|
-| **Firmware** | `01.00.1600` | `01.00.0900` |
-| **Package** | In the releases | Build it yourself: [Install on the N3](#on-the-goggles-n3) |
-| **fpvOS HUD and menu** | Not tried on the goggles yet | Tried on the bench |
-| **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | **Fixed, not measured, without that stop** |
-| **Screen** | 100 Hz | 60 Hz |
-
-> [!CAUTION]
-> On the N3 nothing protects the transmitter from getting too hot. Have an antenna, or a 50 ohm load, on every port before you power
-> the goggles, and keep sessions short.
-
-What has been tried on it and what has not: [docs/n3.md](docs/n3.md).
+Not built with fpvOS's own screens yet: use [bkleiner's mod](https://github.com/bkleiner/tinkerglass-mod-fpvos) on them, which supports the N3
+as an experiment. What was known of the N3 when this copy was made is in [docs/n3.md](docs/n3.md).
 
 ## Install
 
-**In the browser**, with Chrome or Edge on a computer:
+There is no release yet. You need the ZIP, built by [you](CONTRIBUTING.md#build) or passed on by a tester, and a TinkerGlass whose
+mod SDK is as new as the ZIP's (1.9 or newer: newer than TinkerGlass v0.4.0, so its development version).
 
-1. Connect the goggles over USB and open **[dev.tinkerglass.org](https://dev.tinkerglass.org/app/)**. That is tinkerglass's development site: the
-   mod needs a newer tinkerglass than release v0.4.0 (SDK 1.6 or newer).
-2. If tinkerglass is not on the goggles yet, install it first. Its core is enough.
-3. Under **More** in the overview, turn on **Developer mode** and tick **Show and install untrusted mods**. The mod is built outside the
-   tinkerglass organisation, so it counts as untrusted. The tick lasts until you reload the page.
-4. **Mods** > **Add or remove mods**: add the repository `https://github.com/bkleiner/tinkerglass-mod-fpvos`, review, install.
+1. Check the goggles' firmware: `01.00.1600`.
+2. Have an antenna on every port. Charge the goggles, and do not unplug them during an install.
+3. Connect the goggles over USB and open [dev.tinkerglass.org](https://dev.tinkerglass.org/app/) in Chrome or Edge. Install TinkerGlass first if it is not on them.
+4. Under **More** in the overview, turn on **Developer mode** and tick **Show and install untrusted mods**.
+5. **Mods** > **Add or remove mods**: choose the ZIP. Read the review before you agree: it must name only this mod.
 
-**Or on the command line**, with [Node.js](https://nodejs.org) 24 or newer and `adb`:
+Or from a TinkerGlass checkout: `./tg install fpvos-dji-goggles-3-<version>.zip --dry-run` shows the review and writes nothing; the same without
+`--dry-run` installs.
 
-```sh
-npm i -g tinkerglass@latest
-tg adb                # turns on ADB over USB
-tg install https://github.com/bkleiner/tinkerglass-mod-fpvos --allow-untrusted
-```
-
-Mods start at power-on only once you turn that on in tinkerglass.
-
-### On the Goggles N3
-
-The releases hold the Goggles 3's package only, so build the N3's from a [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) checkout
-with N3 support (newer than v0.4.0; what it needs is under [Developing locally](#developing-locally)):
-
-```sh
-cd /path/to/tinkerglass
-./tg dev pack --dir=/path/to/tinkerglass-mod-fpvos
-./tg install out/tinkerglass-mod-zv300.zip --allow-untrusted
-```
-
-`tinkerglass-mod-zv300.zip` is the N3's and `tinkerglass-mod.zip` the Goggles 3's. Do not install one on the other.
+**To take it off:** remove the mod in TinkerGlass. Leave TinkerGlass's start at power-on off while you test: then a restart brings DJI's own system back.
 
 ## Fly
 
@@ -156,14 +136,15 @@ kept for each air unit. What an air unit cannot do is left out.
 | **Reception HUD** | Center | Only with **HUD and menu** on Reception HUD, as the next one. Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
 | **HUD position, HUD size** | Top, Medium | Move it if it covers part of your flight controller's OSD |
 | **Tones** | On | Beeps for recordings, pairing and the aircraft's low battery. **ALERTS > All Tones** in fpvOS's menu |
-| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS, which has not been tried on the Goggles 3 yet: should its screen stay empty there, choose Reception HUD here |
+| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS, which has run on the bench: should its screen stay empty, choose Reception HUD here |
 
 ## Known problems
 
+- **An air unit with two antennas does not pair** (the Ascent GT Pro 4W): it wants replies sent from two antennas, and the goggles send from one.
+- **The radio sometimes stops while it waits** for an air unit. It is loaded again by itself, in some 7 seconds.
+- **Recordings do not play in fpvOS's gallery.** They are in DJI's.
 - **Short breaks at 40 MHz**, some 50 ms each, also with a good signal. That is why **Max bandwidth** is 20 MHz unless you change it.
 - **Strips** have crashed the goggles' decoder driver once and restarted them. Leave them off in flight.
-- **Goggles N3:** the transmitter's power has not been measured, and recordings may play too slowly. More in
-  [docs/n3.md](docs/n3.md).
 - Range and long flights are untested.
 
 What was tried, how, and what is open: [docs/status.md](docs/status.md). When you report a problem, add the output of `tg logs --mod=fpvos`,
@@ -184,27 +165,9 @@ fpvOS / AR8030 air unit (5 GHz OFDM, 5 to 40 MHz)
                            └── VC8000D HEVC → video plane, OSD in DJI's UI
 ```
 
-## Developing locally
+## Developing
 
-Requires an upstream [tinkerglass](https://github.com/tinkerglass-org/tinkerglass)
-checkout (`main`, Node ≥ 24, `pnpm`, Android NDK r25+).
-
-```sh
-# 1. Host unit tests: this one is the Open8030 MAC/control codec, the others are in test/
-cc -std=c11 -Wall -Wextra -Werror -Iinclude \
-  service/open8030_mac.c test/open8030_mac_test.c -o /tmp/open8030_mac_test
-/tmp/open8030_mac_test
-
-# 2. Pack a standalone schema-3 release archive from a tinkerglass checkout
-cd /path/to/tinkerglass
-./tg dev pack --dir=/path/to/tinkerglass-mod-fpvos
-
-# 3. Or develop via mods-external/
-ln -s /path/to/tinkerglass-mod-fpvos mods-external/fpvos
-./tg dev build
-./tg dev push fpvos            # RAM-only install; power-cycle undoes it
-./tg logs -f --mod=fpvos
-```
+How to build it, test it and send a change, and what is open to work on: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Safety
 
@@ -220,6 +183,7 @@ ln -s /path/to/tinkerglass-mod-fpvos mods-external/fpvos
 - [Status, how to run it, open items](docs/status.md)
 - [Goggles N3](docs/n3.md)
 - [Sparrow2 DSP & M7 staging notes](dsp/README.md)
+- [Build, test and help](CONTRIBUTING.md)
 - [Agent & contributor rules](AGENTS.md)
 
 ## Credits
