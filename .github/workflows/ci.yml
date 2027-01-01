@@ -194,6 +194,8 @@ jobs:
           # the fpvOS HUD and menu
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_arena_test.c -o /tmp/fpvos_arena_test
           /tmp/fpvos_arena_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_ui_figures_test.c -o /tmp/fpvos_ui_figures_test
+          /tmp/fpvos_ui_figures_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_layout_test.c -o /tmp/fpvos_layout_test
           /tmp/fpvos_layout_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_picture_test.c -o /tmp/fpvos_picture_test
@@ -220,6 +222,13 @@ jobs:
           /tmp/fpvos_ui_settings_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -Wno-missing-field-initializers -D_GNU_SOURCE -Iinclude -Igen service/fpvos_ui_hud.c service/fpvos_ui_menu.c service/fpvos_ui_air.c service/ar8030_osd.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_layers_test.c -lm -lz -o /tmp/fpvos_layers_test
           /tmp/fpvos_layers_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Wno-missing-field-initializers -Wno-format-truncation -D_GNU_SOURCE -Iinclude -Igen service/fpvos_ui_hud.c service/fpvos_ui_menu.c service/fpvos_ui_air.c service/ar8030_osd.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_area_test.c -lm -lz -o /tmp/fpvos_ui_area_test
+          /tmp/fpvos_ui_area_test assets
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Wno-missing-field-initializers -Wno-format-truncation -D_GNU_SOURCE -Iinclude -Igen service/fpvos_ui_hud.c service/fpvos_ui_menu.c service/fpvos_ui_air.c service/ar8030_osd.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_ground_test.c -lm -lz -o /tmp/fpvos_ui_ground_test
+          /tmp/fpvos_ui_ground_test assets
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Wno-missing-field-initializers -Wno-format-truncation -D_GNU_SOURCE -DMIN_DRAWINGS=8 -DFPVOS_UI_CHECK -DFPVOS_INPUT_DIR='"./"' -Iinclude -Igen -Itinkerglass/device/sdk -Itinkerglass/device/lib/ui -Itinkerglass/gen service/fpvos_ui.c service/fpvos_ui_stats.c service/fpvos_ui_stats_page.c service/fpvos_ui_hud.c service/fpvos_ui_menu.c service/fpvos_ui_air.c service/ar8030_osd.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_loop_test.c -lm -lz -lpthread -o /tmp/fpvos_ui_loop_test
+          rm -rf /tmp/ui_loop && mkdir /tmp/ui_loop
+          /tmp/fpvos_ui_loop_test "$PWD/assets" /tmp/ui_loop
   # one zip for each goggles model in mod.json (zv902; the N3 is left out, docs/n3.md)
   build:
     if: github.ref_type != 'tag'

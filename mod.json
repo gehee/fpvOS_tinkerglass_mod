@@ -320,7 +320,7 @@
       "label": "HUD and menu",
       "default": "Automatic",
       "options": ["Automatic", "Reception HUD", "fpvOS"],
-      "help": "fpvOS: full HUD, button menu and Stats screen (never run on a Goggles 3). Automatic: fpvOS on the N3, the reception HUD on the Goggles 3. Read at session start."
+      "help": "fpvOS: full HUD, button menu and Stats screen (not tried on a Goggles 3 yet). Automatic is fpvOS. Reception HUD keeps DJI's screen, with a small strip for the link. Read at session start."
     },
     "hud_side": {
       "type": "enum",

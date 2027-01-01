@@ -1,0 +1,71 @@
+# Where this mod's HUD and menu may differ from fpvOS's (tools/ui_check/run.sh), each for a reason. Anything else that
+# differs fails the check. The format is kestrel-gnd's (tools/ui_sim_exceptions.txt there): SCENES RES WHERE REASON, the
+# first two globs, WHERE "all" or x0,y0,x1,y1 in fractions of the screen. A difference waiting for a fix is not a reason.
+
+*  720  all  missing: this mod draws 1920x1080 only
+
+# ---- screens this mod does not have
+best_*          1080  all  missing: no Best Settings card
+image_*         1080  all  missing: no Image view, its settings are rows of VIDEO
+calibrate_*     1080  all  missing: no screen calibration, the goggles' screen has one rate
+usb_storage     1080  all  missing: no USB Storage
+
+# ---- the HUD: what these goggles do not measure or say
+[!p]*           1080  0.840,0.765,0.898,0.810  no SNR: the receiver does not measure it, its place stays empty
+place_*         1080  0.640,0.380,0.900,0.810  no SNR: the receiver does not measure it, its place stays empty
+[!p]*           1080  0.080,0.875,0.108,0.940  the goggles' own battery in percent: DJI gives no voltage
+place_*         1080  0.080,0.475,0.320,0.940  the goggles' own battery in percent: DJI gives no voltage
+status_icons    1080  0.100,0.685,0.310,0.750  no WiFi mark: there is none
+icons_no_rec    1080  0.100,0.685,0.310,0.750  no WiFi mark: there is none
+out_of_step     1080  0.100,0.685,0.310,0.750  no WiFi nor out-of-step mark: LEAD holds the camera to the screen
+strip_latency   1080  0.780,0.885,0.890,0.936  one latency for the picture: it is measured whole, not strip by strip
+resources       1080  0.215,0.035,0.330,0.062  no DROP and REC in Debug: this receiver counts neither
+place_inset     1080  0.215,0.035,0.330,0.062  no DROP and REC in Debug: this receiver counts neither
+menu_system_resources 1080 0.215,0.035,0.330,0.062  no DROP and REC in Debug: this receiver counts neither
+arena*          1080  0.765,0.765,1,1  no SNR and no LDPC count: neither LINK's percent and margin nor their rows, and the others move into their place
+place_arena     1080  0.680,0.765,0.920,0.865  no SNR and no LDPC count: neither LINK's percent and margin nor their rows, and the others move into their place
+
+# ---- how the scenes are played (each starts this mod afresh, our simulator goes on from the scene before)
+link_up_t6200   1080  all  the picture fades in, in 0.45 s, where fpvOS zooms: the goggles' display has no plane to scale it on
+link_drop_t7200 1080  all  the picture fades in, in 0.45 s, where fpvOS zooms: the goggles' display has no plane to scale it on
+arm_disarm_t0300 1080 all  our simulator still wipes the armed colour of the scene before away
+arm_disarm_t1000 1080 0.115,0.700,0.225,0.752  our simulator still shows the timer of the scene before
+battery_dip_t0600 1080 0.115,0.700,0.225,0.752  our simulator still shows the timer of the scene before
+signal_fade_*   1080  0.090,0.840,0.120,0.862  the SAG average carries the scenes before, counted a little otherwise here: one block
+battery_dip_t3200 1080 0.090,0.840,0.120,0.862  the SAG average carries the scenes before, counted a little otherwise here: one block
+link_lost       1080  0.760,0.818,0.895,0.862  our simulator's scene has no range from before the loss; here it is the scene's own
+menu_pick_close_t0700 1080 0.125,0.780,0.225,0.826  a pixel in the middle of the panel's drop
+
+# ---- the menu: rows that are greyed for want of the thing, or are this mod's own (always after the shared ones)
+*_hud*          1080  0,0.380,0.342,0.527  no trick score or library yet; Center Crosshair is this mod's own
+*_display*      1080  0,0.241,0.342,0.296  no background video
+*_display*      1080  0,0.565,0.342,0.666  no screen calibration; Refresh Sync is greyed until the air unit offers it
+*_dvr*          1080  0,0.288,0.342,0.620  no microphone recording, wind filter, gallery, USB storage or formatting yet
+*_alerts*       1080  0,0.288,0.342,0.481  the goggles' own battery is DJI's: no type, cells or offset to set, and its warning only sounds
+*_system*       1080  0,0.195,0.342,0.249  no RC stick control yet
+*_system*       1080  0,0.519,0.342,0.712  its own build, version and decoder; Stats is this mod's own
+*_video*        1080  0.658,0.334,1,0.898  the Image view's and Best Settings' rows are here, under their headings
+*_radio*        1080  0.658,0.334,1,0.666  the goggles' radio always runs Open8030 and takes its settings live, so they are not greyed; Video Strategy is this mod's own
+*_serial*       1080  0.658,0.195,1,0.342  our simulator's figures
+*_info*         1080  0.658,0.195,1,0.249  our simulator's air unit calls itself unknown
+*_hud*          1080  0,0.84,0.342,1  a row's help says what these goggles do
+*_display*      1080  0,0.84,0.342,1  a row's help says what these goggles do
+*_dvr*          1080  0,0.84,0.342,1  a row's help says what these goggles do
+*_alerts*       1080  0,0.84,0.342,1  a row's help says what these goggles do
+*_system*       1080  0,0.84,0.342,1  a row's help says what these goggles do
+*_radio*        1080  0.658,0.84,1,1  a row's help says what these goggles do
+menu_pick_*     1080  0.840,0.765,0.898,0.832  no SNR: the receiver does not measure it, its place stays empty
+row_display_*   1080  0.260,0.168,0.335,0.195  Screen Mode is a reading: the goggles' screen has one rate
+row_dvr_*       1080  0.300,0.168,0.335,0.188  Source is a setting: the stream or DJI's screen recorder
+row_hud_0[789]  1080  0,0.145,0.342,0.530  Center Crosshair is a row more: the cursor's steps round the end land one row off
+row_hud_1*      1080  0,0.145,0.342,0.530  Center Crosshair is a row more: the cursor's steps round the end land one row off
+row_system_09   1080  0,0.145,0.342,0.530  Stats is a row more: the cursor's steps round the end land one row off
+row_system_1*   1080  0,0.145,0.342,1  Stats is a row more: the cursor's steps round the end land one row off
+row_video_04    1080  0.658,0.145,1,1  the camera's rows: the cursor goes on to them where ours is back at the first
+*_video*        1080  0.658,0.850,1,1  a row's help says what these goggles do
+*_system*       1080  0,0.712,0.342,0.84  DJI GOGGLES is this mod's own, after the shared rows: FCC Power and Exit to DJI
+*_alerts*       1080  0,0.755,0.342,0.796  All Tones is this mod's own, after the shared rows
+row_alerts_1[01] 1080 0,0.195,0.342,0.250  All Tones is a row more: the cursor's steps round the end land one row off
+row_alerts_10   1080  0,0.750,0.342,0.805  All Tones is a row more: the cursor's steps round the end land one row off
+row_system_01   1080  0,0.810,0.342,1  no RC stick control yet: its help here says so, and Exit to DJI is beside the help's first line on fpvOS
+row_system_02   1080  0,0.712,0.342,1  Debug keeps no logs, which its help says; FCC Power and Exit to DJI are beside the help's first lines on fpvOS

@@ -32,7 +32,7 @@ A [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) mod that receive
 - **Air unit:** BETAFPV P1 with fpvOS. Others, such as the Caddx Ascent, are untested
 - **Video:** Flown at up to 100 pictures a second (4:3 720p). The menu offers the modes your air unit has
 - **Link:** 5 to 40 MHz wide (up to 20 unless you allow more), rate and width chosen by the signal, all four antennas
-- **On screen:** The flight controller's OSD, and a reception HUD: antennas, channel, signal, goggles battery. Or the fpvOS HUD, with its own menu and Stats screen
+- **On screen:** The flight controller's OSD, and the fpvOS HUD, with its own menu and Stats screen. Or a small reception HUD: antennas, channel, signal, goggles battery
 - **Recording:** To the SD card, also by itself from arming to disarming
 - **Settings:** Channel, video mode, air unit power, camera, bitrate and more, all from the goggles
 
@@ -44,7 +44,7 @@ The N3 is supported as an **experimental** build. It has run on one pair of gogg
 |---|---|---|
 | **Firmware** | `01.00.1600` | `01.00.0900` |
 | **Package** | In the releases | Build it yourself: [Install on the N3](#on-the-goggles-n3) |
-| **HUD, unless you choose** | Reception HUD | fpvOS HUD, with the menu on the goggles' buttons |
+| **fpvOS HUD and menu** | Not tried on the goggles yet | Tried on the bench |
 | **Transmit power of the goggles** | Controlled, with a stop when the amplifier gets hot | **Fixed, not measured, without that stop** |
 | **Screen** | 100 Hz | 60 Hz |
 
@@ -90,16 +90,19 @@ cd /path/to/tinkerglass
 
 ## Fly
 
-1. **Pair, once:** Mods > fpvOS > **Pair**, then press the air unit's pairing button.
-2. **Start:** in Select Aircraft, choose **FPVOS**.
-3. **Stop:** choose another aircraft there. BACK does not end a session. DJI's own radio firmware is loaded again.
+1. **Start:** in Select Aircraft, choose **FPVOS**.
+2. **Pair, once:** with no air unit paired yet the pairing window opens by itself, for two minutes: press the air unit's pairing button.
+   Later, for another one: OK, then the air unit's side, **RADIO > Bind**.
+3. **Settings:** OK opens the menu.
+4. **Stop:** in the menu, the goggles' side, **SYSTEM > Exit to DJI**, with the aircraft disarmed. Or choose another aircraft in Select Aircraft.
+   BACK does not end a session. DJI's own radio firmware is loaded again.
 
 To record by itself from arming to disarming, turn on DJI's setting for that and keep **Low power while disarmed** on. DJI's
 **Camera View Recording** has to be on for any recording. Files have 50 pictures a second at most.
 
 ## Options
 
-Under **More > tinkerglass > Mods > fpvOS**. They take effect at once, also during a session. The defaults are a good start; the ones
+In fpvOS's own menu, or under **More > tinkerglass > Mods > fpvOS**: it is the same setting in both. They take effect at once, also during a session. The defaults are a good start; the ones
 worth knowing first are channel, video mode, air unit power and max bandwidth. Air unit power, video mode and the camera's settings are
 kept for each air unit. What an air unit cannot do is left out.
 
@@ -143,10 +146,10 @@ kept for each air unit. What an air unit cannot do is left out.
 
 | Option | Default | What it does |
 |---|---|---|
-| **Reception HUD** | Center | Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
+| **Reception HUD** | Center | Only with **HUD and menu** on Reception HUD, as the next one. Center, Right, Left or Off. Green, amber and red say how much gets lost. It is in recordings too |
 | **HUD position, HUD size** | Top, Medium | Move it if it covers part of your flight controller's OSD |
-| **Tones** | On | Beeps for recordings, pairing and the aircraft's low battery |
-| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS on the Goggles N3 and Reception HUD on the Goggles 3, where the fpvOS HUD has not been tried yet |
+| **Tones** | On | Beeps for recordings, pairing and the aircraft's low battery. **ALERTS > All Tones** in fpvOS's menu |
+| **HUD and menu** | Automatic | Reception HUD or fpvOS: a HUD, an on-screen menu, a Stats screen, a Dynamic HUD and a recorder of the camera's stream. Automatic is fpvOS, which has not been tried on the Goggles 3 yet: should its screen stay empty there, choose Reception HUD here |
 
 ## Known problems
 

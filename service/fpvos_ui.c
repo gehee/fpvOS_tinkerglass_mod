@@ -18,6 +18,7 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only AND MIT
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <poll.h>
@@ -25,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -42,6 +44,7 @@
 #include "fpvos_session.h"
 #include "fpvos_ui.h"
 #include "fpvos_ui_air.h"
+#include "fpvos_ui_figures.h"
 #include "fpvos_ui_hud.h"
 #include "fpvos_ui_menu.h"
 #include "fpvos_ui_region.h"
@@ -51,10 +54,18 @@
 #include "tg_contract.h"
 #include "tg_fpvos_contract.h"
 
+#ifndef FPVOS_INPUT_DIR /* a test has its own */
+#define FPVOS_INPUT_DIR "/dev/input/"
+#endif
 #define FRAME_US       100000u /* between drawings for changed figures, at least */
 #define SLOW_US        200000u /* and at most, when drawing is slow */
 #define NO_PICTURE_US 1500000u
 #define FADE_US        450000u
+#define GLOW_ROWS       170    /* the link warning's glow, at the top and at the bottom */
+#define CORNER_ROWS     400    /* the clock and Debug's lines */
+#define LOCK_US         33000u /* the pairing figure moves */
+#define SLOW_TELL_US    40000u
+#define TELL_US        5000000u /* between two lines in the log about slow drawings */
 #define VALUES_US      250000u /* a reading on the HUD is at most this old */
 #define SECOND_US     1000000u
 #define BAR_US        4000000u /* DJI's quick bar, if it never says it is in use */
@@ -74,6 +85,15 @@ typedef struct {
 
 struct fpvos_ui {
     ui_screen sc;
+    /* The buttons have a thread of their own, so that none waits for a drawing. Both threads hold `st` over the menu, what it
+     * asks for and all below that is "the thread's own"; never while something is drawn. */
+    pthread_mutex_t st;
+    pthread_t keys;
+    int key_fd[2], keys_ok;
+    int wake;            /* an eventfd: a button changed something */
+    uint64_t bar_until;  /* the buttons are DJI's until then: its quick bar was asked for */
+    int bar_busy;
+    int cancelling;      /* the receiver was asked to stop pairing */
     fpvos_srec *srec;      /* the camera stream recorder */
     uint64_t rec_us;       /* since when something records, 0: nothing */
     uint64_t rec_failed_at;
@@ -101,7 +121,7 @@ struct fpvos_ui {
     fpvos_ui_stats_frame link_frame; /* the link's figures, for the pictures of the Stats screen */
     uint32_t skipped_seen;
 
-    /* the thread's own */
+    /* the thread's own, under `st` */
     fpvos_ui_menu menu;
     fpvos_ui_page page;
     fpvos_ui_air air;
@@ -114,11 +134,12 @@ struct fpvos_ui {
     int fc_armed; /* -1: nothing says */
     int tight;    /* atomic: LEAD TIGHT is chosen */
     int linked_was, armed_last, bound;
-    uint64_t armed_at, flying_since, pairing_since, bound_at, heard_us[5];
+    uint64_t armed_at, up_at, flying_since, pairing_since, bound_at, bind_failed_at, heard_us[5];
     fpvos_ui_hud_sag sag;
     int picture_pct;
+    int fcc; /* as the radio was loaded with */
     int pct, temp, room;
-    char stats_line[80];
+    char stats_line[FPVOS_FIGURES_TEXT];
 };
 
 /* ---- what the receiver gives ---- */
@@ -222,7 +243,7 @@ static void ui_ask(fpvos_ui *ui, int what) { ui->cfg.act(what, ui->cfg.ctx); }
 
 void fpvos_ui_video_prepare(const char *data_dir) {
     char line[128];
-    if (!fpvos_ui_wanted(fpvos_setting_text(TG_FPVOS_UI_KEY, line, sizeof line), TG_S2DSP_BOARD_N3)) return;
+    if (!fpvos_ui_wanted(fpvos_setting_text(TG_FPVOS_UI_KEY, line, sizeof line))) return;
     fpvos_video_picture_size(fpvos_ui_picture_size(data_dir));
     fpvos_video_with_box(1);
 }
@@ -273,6 +294,9 @@ static void ui_read_page(fpvos_ui *ui) {
     p->strips = fpvos_setting_strips();
     p->power = air.power;
     p->low_power = air.low_power;
+    char line[128];
+    p->fcc = *fpvos_setting_text(TG_FPVOS_FCC_POWER_KEY, line, sizeof line) == '1';
+    p->tones = *fpvos_setting_text(TG_FPVOS_TONES_KEY, line, sizeof line) != '0';
     fpvos_setting_air_set(p->air);
     ui->menu.width_default = p->width;
 }
@@ -343,7 +367,9 @@ static void ui_act(fpvos_ui *ui) {
         switch (a->type) {
         case FPVOS_ACT_SAVE: ui_save(ui); break;
         case FPVOS_ACT_BIND:
-            ui_ask(ui, ui->link.pairing && !ui->link.linked ? FPVOS_UI_DO_UNPAIR : FPVOS_UI_DO_PAIR);
+            ui->cancelling = ui->link.pairing && !ui->link.linked;
+            printf("join: ui: %s\n", ui->cancelling ? "pairing is cancelled" : "pairing");
+            ui_ask(ui, ui->cancelling ? FPVOS_UI_DO_UNPAIR : FPVOS_UI_DO_PAIR);
             break;
         case FPVOS_ACT_MOVE: ui_channel(ui, a->channel); break;
         case FPVOS_ACT_CH_MODE: ui_channel(ui, a->channel == FPVOS_UI_CH_FIXED ? ui->link.channel : a->channel); break;
@@ -360,6 +386,10 @@ static void ui_act(fpvos_ui *ui) {
             break;
         }
         case FPVOS_ACT_RECORD: ui_flag(ui, TG_FPVOS_REC_REQUEST_FILE, 1); break; /* the preload has the recorder */
+        case FPVOS_ACT_EXIT:
+            printf("join: ui: Exit to DJI\n");
+            ui_ask(ui, FPVOS_UI_DO_STOP);
+            break;
         case FPVOS_ACT_SEARCH:
             if (!ui->link.linked && !ui->link.pairing) ui_ask(ui, FPVOS_UI_DO_SEARCH);
             break;
@@ -435,36 +465,30 @@ static void ui_clock(int mode, int idle, char *out, size_t cap) {
     else snprintf(out, cap, "%02d:%02d", t.tm_hour, t.tm_min);
 }
 
-/* Debug: processor and memory in use, and the pictures a second */
-static void ui_stats_line(int fps, char *out, size_t cap) {
-    static unsigned long long was_busy, was_all;
-    unsigned long long n[8] = { 0 }, all = 0;
+/* SYSTEM > Debug: how this UI is drawn (counted by its thread), the cores, the memory and the pictures decoded */
+static void ui_figures(int fps, int max_us, int decoded, char out[FPVOS_FIGURES_TEXT]) {
+    static fpvos_figures_cpu was;
+    fpvos_figures_cpu now = { 0 };
+    fpvos_figures g = { .fps = fps, .max_us = max_us, .decoded = decoded };
+    char line[160];
     FILE *f = fopen("/proc/stat", "re");
-    int cpu = -1;
     if (f) {
-        if (fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &n[0], &n[1], &n[2], &n[3], &n[4], &n[5], &n[6], &n[7]) >= 4) {
-            for (int i = 0; i < 8; i++) all += n[i];
-            const unsigned long long busy = all - n[3] - n[4]; /* all but idle and waiting for the disk */
-            if (was_all && all > was_all && busy >= was_busy) cpu = (int)((busy - was_busy) * 100u / (all - was_all));
-            was_busy = busy, was_all = all;
-        }
+        while (fgets(line, sizeof line, f)) fpvos_figures_stat_line(line, &now);
         fclose(f);
     }
+    fpvos_figures_cores(&was, &now, &g);
+    was = now;
     long total = 0, available = 0;
     f = fopen("/proc/meminfo", "re");
     if (f) {
-        char line[96];
         while (fgets(line, sizeof line, f)) {
             (void)sscanf(line, "MemTotal: %ld", &total);
             (void)sscanf(line, "MemAvailable: %ld", &available);
         }
         fclose(f);
     }
-    int at = 0;
-    if (cpu >= 0) at = snprintf(out, cap, "CPU %d%%   ", cpu);
-    else out[0] = 0;
-    if (total > 0 && at >= 0 && (size_t)at < cap) at += snprintf(out + at, cap - (size_t)at, "MEM %ld/%ld MB   ", (total - available) / 1024, total / 1024);
-    if (fps >= 0 && at >= 0 && (size_t)at < cap) snprintf(out + at, cap - (size_t)at, "%d FPS", fps);
+    g.mem_total_mb = total / 1024, g.mem_used_mb = (total - available) / 1024;
+    fpvos_figures_text(&g, out);
 }
 
 /* ---- the link, the menu and the HUD's figures ---- */
@@ -491,7 +515,9 @@ int fpvos_ui_lead_tight(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->t
 static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
     static uint8_t ch[FPVOS_NCH];
     static uint16_t mhz[FPVOS_NCH];
-    for (int i = 0; i < FPVOS_NCH; i++) ch[i] = (uint8_t)FPVOS_CH[i].index, mhz[i] = (uint16_t)FPVOS_CH[i].mhz;
+    static int filled; /* once: a drawing may be reading them */
+    for (int i = 0; !filled && i < FPVOS_NCH; i++) ch[i] = (uint8_t)FPVOS_CH[i].index, mhz[i] = (uint16_t)FPVOS_CH[i].mhz;
+    filled = 1;
     const fpvos_ui_link *l = &ui->link;
     const int chosen = fpvos_ch_load(ui->cfg.data_dir);
     const int binding = l->pairing && !l->linked;
@@ -500,7 +526,8 @@ static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
         .linked = l->linked, .can_send = l->can_send, .binding = binding,
         .strips_failed = l->strips_failed,
         .bind_s = binding && window < FPVOS_BIND_WINDOW_US ? (int)((FPVOS_BIND_WINDOW_US - window) / 1000000u) : 0,
-        .bind_state = binding ? FPVOS_BIND_RUNNING : ui->bound_at && now - ui->bound_at < FPVOS_BIND_RESULT_US ? FPVOS_BIND_OK : FPVOS_BIND_IDLE,
+        .bind_state = binding ? FPVOS_BIND_RUNNING : ui->bound_at && now - ui->bound_at < FPVOS_BIND_RESULT_US ? FPVOS_BIND_OK
+                    : ui->bind_failed_at && now - ui->bind_failed_at < FPVOS_BIND_RESULT_US ? FPVOS_BIND_FAILED : FPVOS_BIND_IDLE,
         /* the flight controller's word; without one, full power with low-until-armed set */
         .armed = l->linked && (ui->fc_armed >= 0 ? ui->fc_armed : ui->air.low_setting == 1 && ui->air.low_power == 0),
         /* a link lost in flight is when a press would cost the most; a craft that stays away stops refusing after 30 s,
@@ -527,6 +554,7 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
     ui->fc = ui->parser.fc;
     ui->parser.fc.heard = 0u;
     pthread_mutex_unlock(&ui->mu);
+    if (l->linked && !ui->linked_was) ui->up_at = now;
     ui->linked_was = l->linked;
     /* no settings report: the mode is that of the pictures coming in */
     if (l->linked && !ui->air.have_settings && l->video_width)
@@ -573,6 +601,7 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
         if (d.pic_h == 1044 || d.pic_h == 1088) d.pic_h = 1080;
         if (l->fps > 0 && ui->air.fps) d.fps = ui->air.fps;
         d.low_power = ui->air.low_power == 1;
+        d.air_fpvos = ui->air.have_info;
         const int set_mw = ui->air.power; /* AUTO is the level plus one */
         d.air_auto = set_mw > 1 && set_mw % 5 == 1; /* 26, 101 ... 4001 */
         const int live_dbm = fpvos_ui_hud_live_dbm(set_mw ? set_mw - d.air_auto : 0,
@@ -594,9 +623,10 @@ static void ui_values(fpvos_ui *ui, const ar8030_osd_screen *screen, uint64_t no
     const char *why = ui->srec ? fpvos_srec_take_failure(ui->srec) : NULL;
     if (why) snprintf(ui->rec_why, sizeof ui->rec_why, "%s", why), ui->rec_failed_at = now;
     if (ui->rec_failed_at && now - ui->rec_failed_at < 5000000u) memcpy(d.rec_why, ui->rec_why, sizeof d.rec_why);
-    if (d.armed != 1) ui->flying_since = 0u;
-    else if (!ui->flying_since) ui->flying_since = now;
-    if (ui->flying_since) d.flight_s = (int)((now - ui->flying_since) / 1000000u);
+    /* a link lost in flight does not start the time anew: it goes on if the craft is still armed once it is back */
+    if (d.armed == 0 || (d.armed < 0 && l->linked && now - ui->up_at > 5000000u)) ui->flying_since = 0u;
+    else if (d.armed == 1 && !ui->flying_since) ui->flying_since = now;
+    if (d.armed == 1) d.flight_s = (int)((now - ui->flying_since) / 1000000u);
     ui->data = d;
     if (d.rec_stream) {
         const uint64_t osd = __atomic_load_n(&ui->osd_us, __ATOMIC_RELAXED);
@@ -625,9 +655,9 @@ typedef struct {
     fpvos_ui_menu menu;
     fpvos_ui_hud_data data;
     fpvos_ui_air air;
-    int linked, can_send, armed, channel, dji, bind_s, bind_state;
+    int linked, can_send, armed, channel, dji, bind_state;
     unsigned veil, osd_seq;
-    char clock[12], stats[80];
+    char clock[12], stats[FPVOS_FIGURES_TEXT];
     uint32_t peer;
 } ui_seen; /* what a picture is drawn from; compared as bytes */
 
@@ -635,6 +665,82 @@ static int ui_key(int code, int value) {
     return code == TG_KEY_UP_CODE ? FPVOS_KEY_UP : code == TG_KEY_DOWN_CODE ? FPVOS_KEY_DOWN
          : code == TG_KEY_LEFT_CODE ? FPVOS_KEY_LEFT : code == TG_KEY_RIGHT_CODE ? FPVOS_KEY_RIGHT
          : code == TG_KEY_OK_CODE && value == 1 ? FPVOS_KEY_OK : code == TG_KEY_BACK_CODE && value == 1 ? FPVOS_KEY_BACK : -1;
+}
+
+static const char *ui_key_name(int code) {
+    return code == TG_KEY_UP_CODE ? "up" : code == TG_KEY_DOWN_CODE ? "down" : code == TG_KEY_LEFT_CODE ? "left"
+         : code == TG_KEY_RIGHT_CODE ? "right" : code == TG_KEY_OK_CODE ? "ok" : code == TG_KEY_BACK_CODE ? "back" : NULL;
+}
+
+static int ui_busy(const fpvos_ui *ui) {
+    char path[320];
+    snprintf(path, sizeof path, "%s/%s", ui->cfg.run_root, TG_FILE_UI_BUSY);
+    return access(path, F_OK) == 0;
+}
+
+/* Which buttons are ours; `st` is held */
+static void ui_claim(fpvos_ui *ui, int dji) {
+    fpvos_video_claim_keys(ui->cfg.video, dji || !ui->keys_ok ? FPVOS_KEYS_NONE
+                           : ui->menu.stage != FPVOS_UI_MENU_CLOSED ? FPVOS_KEYS_MENU : FPVOS_KEYS_OK);
+}
+
+/* One press, or a repeat of one; `st` is held. Returns who had it, for the log. */
+static const char *ui_press(fpvos_ui *ui, const struct input_event *e, int busy, uint64_t now) {
+    if (busy || ui->bar_until) { /* the buttons are DJI's */
+        if (ui->bar_until) ui->bar_until = e->code == TG_KEY_BACK_CODE && !busy ? 0u : now + BAR_US;
+        return "for DJI's screen";
+    }
+    if (e->code == TG_KEY_DOWN_CODE && e->value == 1 && ui->menu.stage == FPVOS_UI_MENU_CLOSED) {
+        ui->bar_until = now + BAR_US; /* it has gone to DJI's UI too: show its quick bar */
+        ui->bar_busy = 0;
+        return "DJI's quick bar";
+    }
+    const int k = ui_key(e->code, e->value);
+    if (k < 0) return "not used";
+    const fpvos_ui_menu_world w = ui_world(ui, now);
+    int32_t before[FPVOS_ROW_COUNT];
+    memcpy(before, ui->menu.want, sizeof before);
+    fpvos_ui_menu_key(&ui->menu, &w, (fpvos_btn)k);
+    fpvos_ui_pairs changed;
+    fpvos_ui_rows_page(before, ui->menu.want, &changed);
+    if (changed.n && !ui_write_page(ui, &changed)) printf("join: ui: the settings page is busy: not written\n");
+    if (ui->menu.want[FPVOS_ROW_ALERT_KEY] == 1) (void)fpvos_osd_link_tone(ui->cfg.osd, FPVOS_TONE_CLICK);
+    ui_act(ui);
+    ui_claim(ui, 0);
+    static const char *const stage[] = { [FPVOS_UI_MENU_CLOSED] = "menu closed", [FPVOS_UI_MENU_PICK] = "menu: a side to pick",
+                                         [FPVOS_UI_MENU_BROWSE] = "menu open", [FPVOS_UI_MENU_EDIT] = "menu: a value to choose" };
+    return stage[ui->menu.stage];
+}
+
+static void *ui_keys(void *arg) {
+    fpvos_ui *ui = arg;
+    struct pollfd fd[2];
+    for (int i = 0; i < 2; i++) fd[i] = (struct pollfd){ .fd = ui->key_fd[i], .events = POLLIN };
+    while (!__atomic_load_n(&ui->done, __ATOMIC_ACQUIRE)) {
+        if (poll(fd, 2, 200) < 0) usleep(100000);
+        for (int i = 0; i < 2; i++) {
+            struct input_event e;
+            if (fd[i].revents & (POLLERR | POLLHUP | POLLNVAL)) fd[i].fd = -1; /* that device is gone */
+            while (fd[i].fd >= 0 && read(fd[i].fd, &e, sizeof e) == (ssize_t)sizeof e) {
+                if (e.type != EV_KEY || (e.value != 1 && e.value != 2)) continue;
+                const int busy = ui_busy(ui);
+                pthread_mutex_lock(&ui->st);
+                const char *did = ui_press(ui, &e, busy, ui_now_us()), *name = ui_key_name(e.code);
+                if (name && e.value == 1) { /* so that a log says whether a press came */
+                    struct timespec at;
+                    struct tm tm;
+                    memset(&tm, 0, sizeof tm);
+                    clock_gettime(CLOCK_REALTIME, &at);
+                    (void)gmtime_r(&at.tv_sec, &tm); /* as the goggles' own log has it */
+                    printf("join: ui: %02d:%02d:%02d.%03d button %s: %s\n", tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(at.tv_nsec / 1000000), name, did);
+                }
+                pthread_mutex_unlock(&ui->st);
+                const uint64_t one = 1u;
+                if (write(ui->wake, &one, sizeof one) < 0 && errno != EAGAIN) usleep(1000);
+            }
+        }
+    }
+    return NULL;
 }
 
 static void *ui_mover(void *ctx) {
@@ -674,16 +780,23 @@ static void ui_screen_free(ui_screen *s) {
     for (int i = 0; i < 2; i++) free(s->fixed[i]), free(s->pan[i]);
 }
 
+/* how long the drawings with the menu on take, for the log: a line every TELL_US of them */
+typedef struct { uint64_t since, sum[5], most; int n; } ui_times;
+static void ui_times_add(ui_times *t, uint64_t now, const uint64_t at[6]) {
+    if (!t->n || now - t->since > 2u * TELL_US) memset(t, 0, sizeof *t), t->since = at[0]; /* the first of a while */
+    for (int i = 0; i < 5; i++) t->sum[i] += at[i + 1] - at[i];
+    if (at[5] - at[0] > t->most) t->most = at[5] - at[0];
+    t->n++;
+    if (now - t->since < TELL_US) return;
+    const double n = 1000.0 * t->n;
+    printf("join: ui: with the menu %d drawings in %.1f s, %.1f ms each, %.1f at most: HUD %.1f, ground %.1f, put together %.1f, menu %.1f, sent %.1f\n",
+           t->n, (double)(now - t->since) / 1e6, (double)(t->sum[0] + t->sum[1] + t->sum[2] + t->sum[3] + t->sum[4]) / n,
+           (double)t->most / 1000.0, (double)t->sum[0] / n, (double)t->sum[1] / n, (double)t->sum[2] / n, (double)t->sum[3] / n, (double)t->sum[4] / n);
+    t->n = 0;
+}
+
 static void *ui_thread(void *arg) {
     fpvos_ui *ui = arg;
-    static const char *const dev[2] = { "/dev/input/" TG_KEY_OK_DEV, "/dev/input/" TG_KEY_UP_DEV };
-    struct pollfd fd[2];
-    for (int i = 0; i < 2; i++) fd[i] = (struct pollfd){ .fd = open(dev[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC), .events = POLLIN };
-    if (fd[0].fd < 0 || fd[1].fd < 0) printf("join: ui: the buttons cannot be read: no menu\n");
-    const int keys_ok = fd[0].fd >= 0 && fd[1].fd >= 0;
-    char busy[320];
-    snprintf(busy, sizeof busy, "%s/%s", ui->cfg.run_root, TG_FILE_UI_BUSY);
-
     /* what is shown, and all but the menu as last drawn: a key press only draws the menu over that */
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;
     ui_screen *const sc = &ui->sc;
@@ -695,12 +808,24 @@ static void *ui_thread(void *arg) {
     memset(&was, 0, sizeof was);
 
     fpvos_batt_tone goggles = { 0, 0 };
-    int drawn = 0, stats_up = 0, shown_small = 0, bar_busy = 0, bind_was = 0;
+    int drawn = 0, stats_up = 0, shown_small = 0, bind_was = 0, bind_over = 0;
     int flags_was = -1;
     uint64_t sign_at = 0u; /* since when DJI's REC sign is wanted on the screen, 0: it is not */
-    int move_us = 0; /* the HUD wants drawing again this soon, changed or not */
-    uint64_t frame_us = FRAME_US, drawn_at = 0u, linked_at = 0u, values_at = 0u, second_at = 0u, slow_at = 0u, bar_until = 0u;
+    int move_us = 0;  /* the HUD wants drawing again this soon, changed or not */
+    int lock_due = 0; /* so does the pairing figure, alone */
+    uint64_t lock_every = LOCK_US; /* less often where a drawing takes long, as frame_us */
+    int menu_s = 0; /* the seconds of a pairing as the menu last said them */
+    uint64_t lock_at = 0u, told_at = 0u;
+    fpvos_area lock_room = { 0, 0, 0, 0 }, menu_room = { 0, 0, 0, 0 }; /* where the figure, and the menu, were drawn */
+    uint32_t *under = NULL; /* what is under the figure */
+    size_t under_n = 0u;
+    uint64_t frame_us = FRAME_US, drawn_at = 0u, linked_at = 0u, values_at = 0u, second_at = 0u, slow_at = 0u;
+    int was_linked = 0;
+    const uint32_t *ground = NULL; /* the idle screen, kept apart under what was drawn last. NULL: that has it, or there is none */
+    ui_times times = { 0 };
     uint64_t picture_at = 0u, lock_us = 0u, locked_us = 0u, pairing_beep = 0u, stats_at = 0u;
+    int frames = 0;           /* for Debug: this UI's drawings since stats_at, and its slowest */
+    uint64_t slowest_us = 0u;
     uint32_t screen_seq = 0u;
     int tune = !getenv("FPVOS_RESTARTED"); /* not again when the receiver starts anew within a session */
 
@@ -710,22 +835,33 @@ static void *ui_thread(void *arg) {
             const int64_t left = (int64_t)(drawn_at + (uint64_t)move_us) - (int64_t)ui_now_us();
             wait_ms = left > 0 ? (int)(left / 1000) : 0;
         }
-        if (poll(fd, 2, wait_ms) < 0) usleep(100000);
-        const int ui_busy = access(busy, F_OK) == 0;
+        if (lock_due) {
+            const int64_t left = (int64_t)(lock_at + lock_every) - (int64_t)ui_now_us();
+            const int ms = left > 0 ? (int)(left / 1000) : 0;
+            if (ms < wait_ms) wait_ms = ms;
+        }
+        struct pollfd woken = { .fd = ui->wake, .events = POLLIN };
+        if (poll(&woken, 1, wait_ms) < 0) usleep(100000);
+        uint64_t presses;
+        if (woken.revents & POLLIN && read(ui->wake, &presses, sizeof presses) < 0) usleep(1000);
+        const int busy = ui_busy(ui);
         const uint64_t now = ui_now_us();
 
         pthread_mutex_lock(&ui->mu);
         if (ui->screen_seq != screen_seq) memcpy(&screen, &ui->screen, sizeof screen), screen_seq = ui->screen_seq;
         pthread_mutex_unlock(&ui->mu);
         if (!slow_at || now - slow_at >= 5000000u) ui->pct = ui_goggles_battery(), ui->temp = ui_goggles_temp(), ui->room = ui_card_room(), slow_at = now;
+        pthread_mutex_lock(&ui->st);
         ui_reap(ui);
         if (!values_at || now - values_at >= VALUES_US) ui_values(ui, &screen, now), values_at = now;
 
         /* a pairing: its window from when it was first seen, its result for a moment */
         const int binding = ui->link.pairing && !ui->link.linked;
-        if (binding && !bind_was) ui->pairing_since = now, ui->bound_at = 0u;
+        if (binding && !bind_was) ui->pairing_since = now, ui->bound_at = ui->bind_failed_at = 0u, bind_over = 0;
+        if (binding && !bind_over && now - ui->pairing_since >= FPVOS_BIND_WINDOW_US) bind_over = 1, ui_ask(ui, FPVOS_UI_DO_PAIR_OVER);
         if (!binding && bind_was && ui->link.linked) ui->bound_at = now;
         bind_was = binding;
+        if (!binding) ui->cancelling = 0;
 
         fpvos_ui_menu_world w = ui_world(ui, now);
         if (!second_at || now - second_at >= SECOND_US) {
@@ -737,42 +873,14 @@ static void *ui_thread(void *arg) {
             __atomic_store_n(&ui->tight, ui->menu.want[FPVOS_ROW_SYNC] == 2, __ATOMIC_RELAXED);
             second_at = now;
         }
-        for (int i = 0; i < 2; i++) {
-            struct input_event e;
-            while (fd[i].fd >= 0 && read(fd[i].fd, &e, sizeof e) == (ssize_t)sizeof e) {
-                if (!keys_ok || e.type != EV_KEY || (e.value != 1 && e.value != 2)) continue;
-                if (ui_busy || bar_until) { /* the buttons are DJI's */
-                    if (bar_until) bar_until = e.code == TG_KEY_BACK_CODE && !ui_busy ? 0u : now + BAR_US;
-                    continue;
-                }
-                if (e.code == TG_KEY_DOWN_CODE && e.value == 1 && ui->menu.stage == FPVOS_UI_MENU_CLOSED) {
-                    bar_until = now + BAR_US; /* it has gone to DJI's UI too: show its quick bar */
-                    bar_busy = 0;
-                    continue;
-                }
-                const int k = ui_key(e.code, e.value);
-                if (k < 0) continue;
-                if (k == FPVOS_KEY_BACK && ui->menu.stage == FPVOS_UI_MENU_CLOSED && !w.armed) { /* BACK with no menu: end the session */
-                    printf("join: ui: BACK: leaving\n");
-                    ui_ask(ui, FPVOS_UI_DO_STOP);
-                    continue;
-                }
-                int32_t before[FPVOS_ROW_COUNT];
-                memcpy(before, ui->menu.want, sizeof before);
-                fpvos_ui_menu_key(&ui->menu, &w, (fpvos_btn)k);
-                fpvos_ui_pairs changed;
-                fpvos_ui_rows_page(before, ui->menu.want, &changed);
-                if (changed.n && !ui_write_page(ui, &changed)) printf("join: ui: the settings page is busy: not written\n");
-                if (ui->menu.want[FPVOS_ROW_ALERT_KEY] == 1) (void)fpvos_osd_link_tone(ui->cfg.osd, FPVOS_TONE_CLICK);
-            }
-        }
-        ui_act(ui);
-        if (ui_busy && bar_until) bar_busy = 1;
-        if (!ui_busy && (bar_busy || now >= bar_until)) bar_until = 0u, bar_busy = 0; /* closed, or never opened */
-        const int dji = ui_busy || bar_until;
+        ui_act(ui); /* what waited for the settings page's writer */
+        if (busy && ui->bar_until) ui->bar_busy = 1;
+        if (!busy && (ui->bar_busy || now >= ui->bar_until)) ui->bar_until = 0u, ui->bar_busy = 0; /* closed, or never opened */
+        const int dji = busy || ui->bar_until;
         w = ui_world(ui, now);
         if (dji) fpvos_ui_menu_close(&ui->menu, &w);
-        const int32_t *on = ui->menu.want;
+        const int32_t *on = is.menu.want; /* a button may change the menu's own from here on */
+        memcpy(is.menu.want, ui->menu.want, sizeof is.menu.want);
 
         /* the tones: the receiver has those of the air unit's battery and of a pairing that worked */
         __atomic_store_n(&ui->alerts_off,
@@ -792,6 +900,11 @@ static void *ui_thread(void *arg) {
             ui->picture_pct = size_now;
             ui_ask(ui, FPVOS_UI_DO_RESTART);
         }
+        /* FCC Power: so does the radio, which reads it as it is loaded; the page has it by then */
+        if (ui->page.fcc != ui->fcc && ui->menu.stage == FPVOS_UI_MENU_CLOSED && !w.armed && !w.bind_armed && !ui->have_act && !ui->writer) {
+            ui->fcc = ui->page.fcc;
+            ui_ask(ui, FPVOS_UI_DO_RESTART);
+        }
 
         memset(&is, 0, sizeof is);
         memcpy(&is.menu, &ui->menu, sizeof is.menu);
@@ -801,16 +914,17 @@ static void *ui_thread(void *arg) {
         is.data.goggles_pct = ui->pct;
         /* red too when the pictures stop; one must have come on this link first */
         const uint64_t last = ui->link.last_video_us;
-        if (!w.linked) linked_at = 0u;
-        else if (!linked_at) linked_at = now;
-        is.data.frozen = linked_at && last >= linked_at && now > last && now - last > 400000u;
+        if (w.linked && !was_linked) linked_at = now; /* kept through a loss: the HUD says how long that still counts */
+        was_linked = w.linked;
+        is.data.pictures = linked_at && last >= linked_at;
+        is.data.frozen = is.data.pictures && now > last && now - last > 400000u;
         /* with no picture the idle screen covers the video layer, or "LAST PICTURE" keeps what it holds */
         const int picture = last && (on[FPVOS_ROW_NO_SIGNAL] == 1 || now < last || now - last < NO_PICTURE_US);
         if (!picture) picture_at = 0u;
         else if (!picture_at) picture_at = now;
         const uint64_t shown = picture ? now - picture_at : 0u;
         is.veil = !picture ? 255u : shown < FADE_US ? (unsigned)(255u - 255u * shown / FADE_US) : 0u;
-        is.bind_s = w.bind_s, is.bind_state = w.bind_state;
+        is.bind_state = w.bind_state;
         is.peer = w.bind_state == FPVOS_BIND_OK ? ui->link.peer : 0u;
         is.data.pack_volts = on[FPVOS_ROW_VOLTS] == 1;
         is.data.debug = on[FPVOS_ROW_DEBUG] == 1;
@@ -825,13 +939,16 @@ static void *ui_thread(void *arg) {
         ui_zone(on[FPVOS_ROW_ZONE] < 0 ? -1 : (int)on[FPVOS_ROW_ZONE]);
         ui_clock((int)on[FPVOS_ROW_CLOCK], is.veil == 255u, is.clock, sizeof is.clock);
         if (on[FPVOS_ROW_DEBUG] != 1) ui->stats_line[0] = 0, stats_at = 0u;
-        else if (!stats_at || now - stats_at >= SECOND_US) ui_stats_line(is.data.fps, ui->stats_line, sizeof ui->stats_line), stats_at = now;
+        else if (!stats_at || now - stats_at >= SECOND_US) {
+            ui_figures(stats_at ? (int)((uint64_t)frames * 1000000u / (now - stats_at)) : 0, (int)slowest_us, is.data.fps, ui->stats_line);
+            stats_at = now, frames = 0, slowest_us = 0u;
+        }
         memcpy(is.stats, ui->stats_line, sizeof is.stats);
         is.osd_seq = screen_seq, is.dji = dji;
         is.linked = w.linked, is.can_send = w.can_send, is.armed = w.armed | w.bind_armed << 1, is.channel = w.channel;
 
         const int open = is.menu.stage != FPVOS_UI_MENU_CLOSED;
-        fpvos_video_claim_keys(ui->cfg.video, dji || !keys_ok ? FPVOS_KEYS_NONE : open ? FPVOS_KEYS_MENU : FPVOS_KEYS_OK);
+        ui_claim(ui, dji);
         /* With the HUD off DJI's REC sign and its time show a recording: the preload hides all else of DJI's OSD first,
          * so its screen comes a moment after that is asked */
         const int sign = ui->rec_us && !on[FPVOS_ROW_HUD] && !dji && !open;
@@ -850,6 +967,8 @@ static void *ui_thread(void *arg) {
             ui_flag(ui, TG_FPVOS_HUD_REC_FILE, flags & 4);
             ui_flag(ui, TG_FPVOS_REC_ONLY_FILE, flags & 8);
         }
+        const int cancelling = ui->cancelling;
+        pthread_mutex_unlock(&ui->st);
         const int shrunk = ui->picture_pct < 100 && (small || (small = malloc(bytes)));
         const float scale = 0.5f * (float)(on[FPVOS_ROW_DYNAMIC] == 3 ? 6 : on[FPVOS_ROW_DYNAMIC]); /* small, medium, extreme */
         __atomic_store_n(&ui->motion_on, scale > 0.0f, __ATOMIC_RELAXED);
@@ -886,6 +1005,7 @@ static void *ui_thread(void *arg) {
             drawn_boxed = boxed;
             pthread_mutex_lock(&sc->mu);
             sc->live = 0;
+            sc->composed.grounded = 0;
             fpvos_ink_full(&sc->composed.ink);
             fpvos_ink_full(&sc->composed.panels);
             fpvos_ui_stats_page(ui->hud, px, theme, &view, &figures, fpvos_ui_stats_window_s(w_i));
@@ -904,17 +1024,50 @@ static void *ui_thread(void *arg) {
         memcpy(&hud_is, &is, sizeof hud_is);
         memset(&hud_is.menu, 0, sizeof hud_is.menu);
         memcpy(hud_is.menu.want, is.menu.want, sizeof hud_is.menu.want);
-        const int urgent = !drawn || is.dji != was.dji || is.data.menu != was.data.menu || is.data.menu_side != was.data.menu_side ||
+        /* pairing, and its result: fpvOS's figure, over the idle screen or the picture */
+        const int bound = is.bind_state == FPVOS_BIND_OK, figure = is.bind_state != FPVOS_BIND_IDLE && !dji;
+        char head[24] = "BOUND", sub[80] = "saved";
+        if (binding && cancelling) {
+            snprintf(head, sizeof head, "CANCELLING");
+            sub[0] = 0;
+        } else if (binding) {
+            snprintf(head, sizeof head, "BINDING   %ds", w.bind_s);
+            snprintf(sub, sizeof sub, "Push the bind button on the air unit  -  BACK to cancel");
+        } else if (!bound) {
+            snprintf(head, sizeof head, "NO AIR UNIT FOUND");
+            snprintf(sub, sizeof sub, "Push the bind button on the air unit");
+        } else if (is.peer)
+            snprintf(sub, sizeof sub, "%02X:%02X:%02X:%02X   saved", (unsigned)(is.peer >> 24), (unsigned)(is.peer >> 16 & 255u),
+                     (unsigned)(is.peer >> 8 & 255u), (unsigned)(is.peer & 255u));
+        /* words that need more room than what is kept under them: with all the rest */
+        const int outgrown = figure && lock_due && !fpvos_area_holds(lock_room, fpvos_ui_hud_lock_area(ui->hud, head, sub));
+        const int urgent = !drawn || outgrown || is.dji != was.dji || is.data.menu != was.data.menu || is.data.menu_side != was.data.menu_side ||
                            memcmp(hud_is.menu.want, was.menu.want, sizeof was.menu.want);
         const int redraw = urgent || moving || (now - drawn_at >= frame_us && memcmp(&hud_is, &was, sizeof was));
-        if (!redraw && !memcmp(&is.menu, &was_menu, sizeof was_menu)) continue;
+        const int figure_moved = figure && lock_due && now - lock_at >= lock_every;
+        const int menu_moved = memcmp(&is.menu, &was_menu, sizeof was_menu) != 0 || (is.data.menu == FPVOS_UI_HUD_MENU_UNFOLDED && w.bind_s != menu_s);
+        if (!redraw && !figure_moved && !menu_moved) continue;
+        /* The figure, or the menu, alone: only where they are is put together and sent. Not with panels to put under it all, which move. */
+        const int flat = !sc->panels[sc->front].on[0] && !sc->panels[sc->front].on[1] && !shrunk && !shown_small;
         memcpy(&was_menu, &is.menu, sizeof was_menu);
+        menu_s = w.bind_s;
         const uint64_t began = ui_now_us();
+        uint64_t hud_at = began;
         const int back = sc->front ^ 1;
+        fpvos_ink dirty;
+        fpvos_ink_reset(&dirty);
         if (redraw) {
             uint32_t *const fixed = sc->fixed[back];
             /* the panels kept apart, to be moved, but not where something goes behind them */
-            const int layered = scale > 0.0f && !dji && !shrunk && !is.veil;
+            fpvos_area moved[4] = { { 0, 0, 0, 0 } };
+            ground = NULL;
+            if (is.veil == 255u && !dji && !shrunk && !figure) {
+                const int ready = !binding && !w.linked;
+                ground = fpvos_ui_hud_scene(ui->hud, theme, is.menu.stage == FPVOS_UI_MENU_BROWSE || is.menu.stage == FPVOS_UI_MENU_EDIT ? is.menu.side : -1,
+                                            ready ? "HD " : "", ready ? "Ready" : "", moved);
+            }
+            for (int i = 0; i < 4; i++) fpvos_ink_area(&dirty, moved[i]);
+            const int layered = ground || (scale > 0.0f && !dji && !shrunk && !is.veil);
             memcpy(&was, &hud_is, sizeof was);
             move_us = 0;
             const int hud = on[FPVOS_ROW_HUD] && !dji;
@@ -922,62 +1075,114 @@ static void *ui_thread(void *arg) {
             fpvos_ui_hud_place(ui->hud, (int)on[FPVOS_ROW_HUD_UP], (int)on[FPVOS_ROW_HUD_INSET], (int)on[FPVOS_ROW_HUD_SCALE]);
             is.data.menu_only = !hud;
             fpvos_ink_clear(fixed, &sc->ink[back]);
-            fpvos_ui_hud_layered(ui->hud, layered ? 2 : 0);
+            fpvos_ui_hud_layered(ui->hud, ground ? 1 : layered ? 2 : 0); /* the ground's are not moved */
             if (!dji) move_us = fpvos_ui_hud_draw(ui->hud, fixed, &is.data, theme, now); /* HUD off: the menu's side names */
-            if (on[FPVOS_ROW_OSD] && w.linked) fpvos_ui_hud_osd(hud ? ui->hud : NULL, ui->hud, (int)on[FPVOS_ROW_OSD], fixed, &screen);
-            if (is.veil && !dji) {
+            if (on[FPVOS_ROW_OSD] && w.linked) fpvos_ui_hud_osd(ui->hud, (int)on[FPVOS_ROW_OSD], fixed, &screen);
+            hud_at = ui_now_us();
+            if (is.veil && !dji && !ground) {
                 const int side = is.menu.stage == FPVOS_UI_MENU_BROWSE || is.menu.stage == FPVOS_UI_MENU_EDIT ? is.menu.side : -1;
                 const int ready = !binding && !w.linked; /* "HD Ready" waits for the link */
                 const char *head = ready ? "HD " : "", *tail = ready ? "Ready" : "";
-                if (binding || is.bind_state > FPVOS_BIND_RUNNING) head = "", tail = ""; /* the pairing figure says it */
+                if (is.bind_state != FPVOS_BIND_IDLE) head = "", tail = ""; /* the pairing figure says it */
                 fpvos_ui_hud_backdrop(ui->hud, fixed, theme, is.veil, side, head, tail);
             }
-            if (is.veil && is.veil < 255u && (!move_us || move_us > 33000)) move_us = 33000; /* the fade */
-            /* pairing, and its result: fpvOS's figure, over the idle screen or the picture */
-            const int bound = is.bind_state == FPVOS_BIND_OK;
-            if ((binding || bound) && !dji) {
-                char head[24] = "BOUND", sub[80] = "saved";
-                if (binding) {
-                    snprintf(head, sizeof head, "BINDING   %ds", is.bind_s);
-                    snprintf(sub, sizeof sub, "Push the bind button on the air unit  -  bind again to cancel");
-                } else if (is.peer)
-                    snprintf(sub, sizeof sub, "%02X:%02X:%02X:%02X   saved", (unsigned)(is.peer >> 24), (unsigned)(is.peer >> 16 & 255u),
-                             (unsigned)(is.peer >> 8 & 255u), (unsigned)(is.peer & 255u));
+            if (is.veil && is.veil < 255u && (!move_us || move_us > 16600)) move_us = 16600; /* the fade */
+            lock_due = 0;
+            if (figure) {
                 if (!lock_us) lock_us = now;
                 if (!bound) locked_us = 0u;
                 else if (!locked_us) locked_us = now;
+                lock_room = fpvos_ui_hud_lock_area(ui->hud, head, sub);
+                const size_t need = (size_t)(lock_room.x1 - lock_room.x0) * (size_t)(lock_room.y1 - lock_room.y0);
+                if (need > under_n) free(under), under = malloc(need * 4u), under_n = under ? need : 0u;
+                if (under) fpvos_area_keep(under, fixed, lock_room);
                 fpvos_ui_hud_lock(ui->hud, fixed, theme, (float)(now - lock_us) / 1e6f,
                                   locked_us ? (float)(now - locked_us) / 1e6f : -1.0f, head, sub);
-                if (!move_us || move_us > 33000) move_us = 33000;
+                lock_due = under != NULL, lock_at = now;
+                if (!under && (!move_us || move_us > (int)LOCK_US)) move_us = (int)LOCK_US; /* then with all the rest */
             } else lock_us = locked_us = 0u;
             if (on[FPVOS_ROW_CROSSHAIR] == 1 && !dji && !is.veil) fpvos_ui_hud_crosshair(fixed);
             if (!dji) fpvos_ui_hud_corner(ui->hud, fixed, theme, is.clock, is.stats);
-            fpvos_ink_scan(&sc->ink[back], fixed);
-            if (layered) fpvos_ui_hud_panels(ui->hud, sc->pan[back], &sc->panels[back]);
+            /* the rows something can be drawn on: looking at all of the screen takes longer than drawing it */
+            const int most = !layered || (on[FPVOS_ROW_OSD] && w.linked) || figure;
+            static uint8_t rows[FPVOS_UI_HUD_H];
+            memset(rows, most, sizeof rows);
+            if (fpvos_ui_hud_glows(ui->hud)) memset(rows, 1, GLOW_ROWS), memset(rows + sizeof rows - GLOW_ROWS, 1, GLOW_ROWS);
+            if (is.clock[0] || is.stats[0]) memset(rows, 1, CORNER_ROWS);
+            if (on[FPVOS_ROW_CROSSHAIR] == 1) memset(rows + FPVOS_UI_HUD_H / 2 - 40, 1, 80);
+            fpvos_ink_scan_rows(&sc->ink[back], fixed, rows);
+#ifdef FPVOS_UI_CHECK /* a test: nothing was drawn on any other row */
+            static fpvos_ink every;
+            fpvos_ink_scan(&every, fixed);
+            if (memcmp(&every, &sc->ink[back], sizeof every)) abort();
+#endif
+            if (layered) fpvos_ui_hud_panels(ui->hud, ground ? NULL : sc->pan[back], &sc->panels[back]);
             else memset(&sc->panels[back], 0, sizeof sc->panels[back]);
             drawn_at = now;
             const uint64_t took = ui_now_us() - began;
             frame_us = took * 5u / 2u;
             if (frame_us < FRAME_US) frame_us = FRAME_US;
             if (frame_us > SLOW_US) frame_us = SLOW_US;
+            if (move_us && move_us < (int)(took + took / 2u)) move_us = (int)(took + took / 2u); /* not all of a core */
         }
-        fpvos_ink dirty;
+        const uint64_t drew = ui_now_us();
+        const fpvos_area menu_was = menu_room;
+        const int menu_on = !dji && is.menu.stage != FPVOS_UI_MENU_CLOSED;
+        menu_room = menu_on ? fpvos_ui_hud_menu_area(&is.menu) : (fpvos_area){ 0, 0, 0, 0 };
         pthread_mutex_lock(&sc->mu);
+        if (!redraw && figure_moved) { /* in its place among what was drawn last */
+            uint32_t *const fixed = sc->fixed[sc->front];
+            fpvos_area_put(fixed, under, lock_room);
+            fpvos_ui_hud_lock(ui->hud, fixed, theme, (float)(now - lock_us) / 1e6f, locked_us ? (float)(now - locked_us) / 1e6f : -1.0f, head, sub);
+            fpvos_ink_area(&sc->ink[sc->front], lock_room);
+            lock_at = now;
+        }
         if (redraw) sc->front = back;
         /* the panels stay in the middle under a menu */
-        const int still = is.menu.stage != FPVOS_UI_MENU_CLOSED || dji || scale <= 0.0f || shrunk ||
+        const int still = is.menu.stage != FPVOS_UI_MENU_CLOSED || dji || scale <= 0.0f || shrunk || ground ||
                           !(sc->panels[sc->front].on[0] || sc->panels[sc->front].on[1]);
         sc->scale = scale;
         if (still) sc->ox = sc->oy = 0, memset(&sc->motion, 0, sizeof sc->motion);
-        fpvos_compose(&sc->composed, px, &sc->panels[sc->front], sc->fixed[sc->front], &sc->ink[sc->front], sc->ox, sc->oy, 1, &dirty);
-        sc->live = !still;
-        if (!dji && is.menu.stage != FPVOS_UI_MENU_CLOSED) {
-            fpvos_ui_menu_world world = w;
-            world.air = &is.air;
-            fpvos_ui_hud_menu(ui->hud, px, &is.menu, &world, theme);
-            fpvos_ink_scan(&sc->composed.ink, px);
-            fpvos_ink_or(&dirty, &sc->composed.ink);
+        fpvos_ui_menu_world world = w;
+        world.air = &is.air;
+        uint64_t composed_at = drew;
+        if (ground) {
+            fpvos_ink_area(&dirty, menu_was);
+            fpvos_ink_area(&dirty, menu_room);
+            fpvos_compose_ground(&sc->composed, px, ground, &sc->panels[sc->front], sc->fixed[sc->front], &sc->ink[sc->front],
+                                 &sc->ink[sc->front ^ 1], redraw, &dirty);
+#ifdef FPVOS_UI_CHECK /* a test: the same as all of it done anew */
+            static uint32_t anew[FPVOS_UI_HUD_W * FPVOS_UI_HUD_H];
+            static fpvos_composed whole;
+            fpvos_ink all;
+            memset(&whole, 0, sizeof whole);
+            fpvos_compose_ground(&whole, anew, ground, &sc->panels[sc->front], sc->fixed[sc->front], &sc->ink[sc->front], &sc->ink[sc->front], 1, &all);
+            if (memcmp(anew, px, sizeof anew)) printf("a part of the idle screen was not drawn again\n"), abort();
+#endif
+            composed_at = ui_now_us();
+            if (menu_on) fpvos_ui_hud_menu(ui->hud, px, &is.menu, &world, theme);
+        } else if (!redraw && flat) {
+            const uint32_t *const fixed = sc->fixed[sc->front];
+            /* the menu lies over the figure where they meet: then both */
+            const int both = menu_moved || (figure_moved && fpvos_area_meets(menu_room, lock_room));
+            if (figure_moved) fpvos_compose_area(&sc->composed, px, fixed, lock_room, &dirty);
+            if (both) {
+                fpvos_compose_area(&sc->composed, px, fixed, menu_was, &dirty);
+                fpvos_compose_area(&sc->composed, px, fixed, menu_room, &dirty);
+                composed_at = ui_now_us();
+                if (menu_on) fpvos_ui_hud_menu(ui->hud, px, &is.menu, &world, theme);
+            }
+        } else {
+            fpvos_compose(&sc->composed, px, &sc->panels[sc->front], sc->fixed[sc->front], &sc->ink[sc->front], sc->ox, sc->oy, 1, &dirty);
+            composed_at = ui_now_us();
+            if (menu_on) {
+                fpvos_ui_hud_menu(ui->hud, px, &is.menu, &world, theme);
+                fpvos_ink_area(&sc->composed.ink, menu_room);
+                fpvos_ink_area(&dirty, menu_room);
+            }
         }
+        sc->live = !still;
+        const uint64_t put = ui_now_us();
         int gave;
         if (shrunk) {
             fpvos_picture_shrink(small, px, FPVOS_UI_HUD_W, FPVOS_UI_HUD_H, ui->picture_pct);
@@ -993,6 +1198,22 @@ static void *ui_thread(void *arg) {
             break;
         }
         drawn = 1;
+        frames++;
+        const uint64_t ended = ui_now_us();
+        if (ended - began > slowest_us) slowest_us = ended - began;
+        if (!redraw && figure_moved) {
+            lock_every = (ended - began) * 5u / 2u;
+            if (lock_every < LOCK_US) lock_every = LOCK_US;
+            if (lock_every > SLOW_US) lock_every = SLOW_US;
+        }
+        if (menu_on || menu_was.x0 < menu_was.x1 || is.data.menu != FPVOS_UI_HUD_MENU_SHUT)
+            ui_times_add(&times, ended, (uint64_t[]){ began, hud_at, drew, composed_at, put, ended });
+        if (ended - began > SLOW_TELL_US && (!told_at || ended - told_at >= TELL_US)) {
+            printf("join: ui: a slow drawing: %u ms (%s %u, put together %u, sent %u)\n", (unsigned)((ended - began) / 1000u),
+                   redraw ? "all" : figure_moved ? "figure" : "menu", (unsigned)((drew - began) / 1000u), (unsigned)((put - drew) / 1000u),
+                   (unsigned)((ended - put) / 1000u));
+            told_at = ended;
+        }
     }
     if (!__atomic_load_n(&ui->done, __ATOMIC_ACQUIRE)) { /* it cannot draw: DJI's UI is shown */
         __atomic_store_n(&ui->gone, 1, __ATOMIC_RELEASE);
@@ -1007,16 +1228,23 @@ static void *ui_thread(void *arg) {
     ui_flag(ui, TG_FPVOS_HUD_REC_FILE, 0);
     ui_flag(ui, TG_FPVOS_REC_ONLY_FILE, 0);
     free(small);
-    for (int i = 0; i < 2; i++)
-        if (fd[i].fd >= 0) close(fd[i].fd);
+    free(under);
     return NULL;
+}
+
+/* `done` is set */
+static void ui_keys_stop(fpvos_ui *ui) {
+    if (ui->keys_ok) pthread_join(ui->keys, NULL);
+    for (int i = 0; i < 2; i++)
+        if (ui->key_fd[i] >= 0) close(ui->key_fd[i]);
+    ui->key_fd[0] = ui->key_fd[1] = -1;
 }
 
 int fpvos_ui_gone(const fpvos_ui *ui) { return !ui || __atomic_load_n(&ui->gone, __ATOMIC_ACQUIRE); }
 
 fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     char line[128], dir[384];
-    if (!cfg->video || !fpvos_ui_wanted(fpvos_setting_text(TG_FPVOS_UI_KEY, line, sizeof line), TG_S2DSP_BOARD_N3)) return NULL;
+    if (!cfg->video || !fpvos_ui_wanted(fpvos_setting_text(TG_FPVOS_UI_KEY, line, sizeof line))) return NULL;
     if (fpvos_asset_dir("hud_small.tgf", dir, sizeof dir) != 0) {
         printf("join: ui: no fonts: no fpvOS UI\n");
         return NULL;
@@ -1042,6 +1270,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
         usleep(100000);
         layer = fpvos_video_overlay_open(cfg->video);
     }
+    pthread_mutex_init(&ui->st, NULL);
     pthread_mutex_init(&ui->mu, NULL);
     pthread_mutex_init(&ui->history_mu, NULL);
     pthread_mutex_init(&ui->motion_mu, NULL);
@@ -1058,14 +1287,24 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     snprintf(request, sizeof request, "%s/fpvos/" TG_FPVOS_STREAM_REC_FILE, cfg->run_root);
     ui->srec = fpvos_srec_new(request, TG_FPVOS_CARD_MEDIA_DIR, TG_FPVOS_CARD_MOUNT, TG_FPVOS_RECORD_MAX_BYTES);
     ui->picture_pct = fpvos_ui_picture_size(cfg->data_dir);
+    ui->fcc = ui->page.fcc;
+    if (getenv("FPVOS_BIND_OVER")) ui->bind_failed_at = ui_now_us(); /* the receiver before this one paired in vain */
     const size_t bytes = (size_t)FPVOS_UI_HUD_W * FPVOS_UI_HUD_H * 4u;
     pthread_mutex_init(&ui->sc.mu, NULL);
     ui->sc.px = calloc(1, bytes);
     for (int i = 0; i < 2; i++)
         ui->sc.fixed[i] = calloc(1, bytes), ui->sc.pan[i] = calloc(1, (size_t)FPVOS_PAN_STRIDE * FPVOS_UI_HUD_H * 4u);
+    static const char *const dev[2] = { FPVOS_INPUT_DIR TG_KEY_OK_DEV, FPVOS_INPUT_DIR TG_KEY_UP_DEV };
+    for (int i = 0; i < 2; i++) ui->key_fd[i] = open(dev[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    ui->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    ui->keys_ok = ui->key_fd[0] >= 0 && ui->key_fd[1] >= 0 && ui->wake >= 0;
+    if (ui->keys_ok && pthread_create(&ui->keys, NULL, ui_keys, ui) != 0) ui->keys_ok = 0;
+    if (!ui->keys_ok) printf("join: ui: the buttons cannot be read: no menu\n");
     const int roomy = ui->sc.px && ui->sc.fixed[0] && ui->sc.fixed[1] && ui->sc.pan[0] && ui->sc.pan[1];
     if (!roomy || layer != 0 || pthread_create(&ui->thread, NULL, ui_thread, ui) != 0) {
         printf("join: ui: no screen layer: no fpvOS UI\n");
+        __atomic_store_n(&ui->done, 1, __ATOMIC_RELEASE);
+        ui_keys_stop(ui);
         fpvos_ui_hud_close(ui->hud);
         ui_screen_free(&ui->sc);
         fpvos_srec_free(ui->srec);
@@ -1080,12 +1319,15 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
 void fpvos_ui_stop(fpvos_ui *ui) {
     if (!ui) return;
     __atomic_store_n(&ui->done, 1, __ATOMIC_RELEASE);
+    ui_keys_stop(ui); /* before its answer can ask for more */
     pthread_join(ui->thread, NULL);
     if (ui->mover) pthread_join(ui->mover, NULL);
     ui_screen_free(&ui->sc);
     fpvos_srec_free(ui->srec); /* finishes the file */
     if (ui->writer) (void)waitpid(ui->writer, NULL, 0);
     fpvos_ui_hud_close(ui->hud);
+    if (ui->wake >= 0) close(ui->wake);
+    pthread_mutex_destroy(&ui->st);
     pthread_mutex_destroy(&ui->mu);
     pthread_mutex_destroy(&ui->history_mu);
     free(ui);

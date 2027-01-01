@@ -1,7 +1,7 @@
 /*
  * fpvos_ui.h — the fpvOS UI of a session: its HUD, menu and Stats screen over the video, on the goggles' buttons. One thread
- * draws; the receiver feeds it what it knows and asks it what is to be done. Settings stay on the settings page: the menu
- * reads and writes that, and the session's own code takes it to the air unit.
+ * draws, another reads the buttons; the receiver feeds it what it knows and asks it what is to be done. Settings stay on
+ * the settings page: the menu reads and writes that, and the session's own code takes it to the air unit.
  *
  * With the UI off, fpvos_ui_start() returns NULL, and every call does nothing with that.
  *
@@ -42,7 +42,7 @@ typedef struct {
     fpvos_osd_link  *osd;       /* the buzzer is on the preload's side */
     const char      *data_dir, *run_root;
     void           (*sample)(fpvos_ui_link *link, void *ctx);
-    void           (*act)(int what, void *ctx); /* FPVOS_UI_DO_*, from the UI's thread */
+    void           (*act)(int what, void *ctx); /* FPVOS_UI_DO_*, from a thread of the UI's; one at a time */
     void           (*latency)(void *ctx); /* hand the pictures shown since the last call to fpvos_ui_picture() */
     void            *ctx;
 } fpvos_ui_cfg;
@@ -54,6 +54,7 @@ enum {
     FPVOS_UI_DO_RESTART, /* start the video anew: Picture Size */
     FPVOS_UI_DO_PAIR,    /* open the pairing window */
     FPVOS_UI_DO_UNPAIR,  /* close it */
+    FPVOS_UI_DO_PAIR_OVER, /* the same, its time being over: the next receiver says that none was found */
     FPVOS_UI_DO_SEARCH,  /* look for the air unit on the other channels now; only listens */
 };
 

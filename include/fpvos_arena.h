@@ -98,8 +98,8 @@ static inline void fpvos_arena_left(const fpvos_arena_input *in, fpvos_arena_pan
     p->parts = 1;
     float y = 0.07f;
     fpvos_arena_row *r = fpvos_arena_add(p, y, 0.07f, white);
-    if (in->video_active && in->latency_ms > 0) snprintf(r->text, sizeof r->text, "LATENCY (gnd): %.1fms", (double)in->latency_ms);
-    else snprintf(r->text, sizeof r->text, "LATENCY (gnd): --");
+    if (in->video_active && in->latency_ms > 0) snprintf(r->text, sizeof r->text, "LATENCY (to scan-out): %.1fms", (double)in->latency_ms);
+    else snprintf(r->text, sizeof r->text, "LATENCY (to scan-out): --");
     y += 0.085f;
     r = fpvos_arena_add(p, y, 0.07f, white);
     if (in->video_active)

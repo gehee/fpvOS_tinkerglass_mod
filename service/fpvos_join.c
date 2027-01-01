@@ -2153,11 +2153,11 @@ static void join_ui_act(int what, void *ctx) {
         if (!__atomic_load_n(&c->ui_linked, __ATOMIC_RELAXED)) __atomic_store_n(&c->searching, 1, __ATOMIC_RELAXED);
         return;
     }
-    if (what == FPVOS_UI_DO_PAIR || what == FPVOS_UI_DO_UNPAIR) {
+    if (what == FPVOS_UI_DO_PAIR || what == FPVOS_UI_DO_UNPAIR || what == FPVOS_UI_DO_PAIR_OVER) {
         char path[320];
         FILE *f = fpvos_run_file(path, sizeof path, TG_FPVOS_PAIR_FILE) == 0 ? fopen(path, "we") : NULL;
         if (!f) return;
-        fputc(what == FPVOS_UI_DO_PAIR ? '1' : '0', f);
+        fputc(what == FPVOS_UI_DO_PAIR ? '1' : what == FPVOS_UI_DO_UNPAIR ? '0' : '2', f);
         fclose(f);
     } else if (what != FPVOS_UI_DO_STOP && what != FPVOS_UI_DO_RESTART) return;
     __atomic_store_n(&c->end, what == FPVOS_UI_DO_STOP ? FPVOS_END_STOPPED : FPVOS_END_SETTING, __ATOMIC_SEQ_CST);

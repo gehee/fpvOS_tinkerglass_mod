@@ -30,7 +30,7 @@
 #define FPVOS_UI_MENU_UNSET   INT32_MIN
 #define FPVOS_UI_MENU_SIDE_TABS 5
 
-/* Channel Mode: the channel chosen is stayed on (fpvos_channels.h has AUTO and AUTO HOP only) */
+/* Channel Hop OFF: the channel chosen is stayed on (fpvos_channels.h has AUTO and AUTO HOP only) */
 #define FPVOS_UI_CH_FIXED 1
 
 /* What the air unit and fpvDROID call a channel (12 in order of frequency), which is what the goggles show; one the list does
@@ -60,6 +60,7 @@ typedef enum {
     FPVOS_ROW_DYNAMIC, /* Dynamic HUD: 0 off, 1 small, 2 medium, 3 extreme (fpvos_motion.h) */
     FPVOS_ROW_LICENCE, FPVOS_ROW_ZONE, /* fpvos_ui_region.h; the zone is kept by its name */
     FPVOS_ROW_AREA, FPVOS_ROW_COUNTRY,  /* the zone's: not kept */
+    FPVOS_ROW_FCC, FPVOS_ROW_TONES,     /* the settings page's: not kept here */
     /* camera and encoder: sent once, kept here and sent again to an air unit that reports another value */
     FPVOS_ROW_MAX_KBPS, FPVOS_ROW_STRIPS, FPVOS_ROW_MAX_EXP, FPVOS_ROW_ANTIFLICKER, FPVOS_ROW_ROTATE, FPVOS_ROW_SCENE,
     FPVOS_ROW_EV, FPVOS_ROW_WB, FPVOS_ROW_SAT, FPVOS_ROW_CONTRAST, FPVOS_ROW_SHARP, FPVOS_ROW_DNR, FPVOS_ROW_FOCUS,
@@ -67,13 +68,13 @@ typedef enum {
     FPVOS_ROW_KEPT,
     /* kept by the air unit itself */
     FPVOS_ROW_MODE = FPVOS_ROW_KEPT, FPVOS_ROW_ASPECT, FPVOS_ROW_PWR_MODE, FPVOS_ROW_PWR, FPVOS_ROW_STANDBY,
-    FPVOS_ROW_CHANNEL, FPVOS_ROW_CHANNEL_MODE, FPVOS_ROW_BIND, FPVOS_ROW_SEARCH, FPVOS_ROW_RECORD, FPVOS_ROW_STATS,
+    FPVOS_ROW_CHANNEL, FPVOS_ROW_CHANNEL_MODE, FPVOS_ROW_BIND, FPVOS_ROW_SEARCH, FPVOS_ROW_RECORD, FPVOS_ROW_STATS, FPVOS_ROW_EXIT,
     FPVOS_ROW_COUNT,
     FPVOS_ROW_NONE = -1
 } fpvos_ui_menu_set;
 
 /* What the menu asks of its owner */
-typedef enum { FPVOS_ACT_SEND, FPVOS_ACT_BIND, FPVOS_ACT_MOVE, FPVOS_ACT_SAVE, FPVOS_ACT_SEARCH, FPVOS_ACT_RECORD, FPVOS_ACT_CH_MODE } fpvos_act_type;
+typedef enum { FPVOS_ACT_SEND, FPVOS_ACT_BIND, FPVOS_ACT_MOVE, FPVOS_ACT_SAVE, FPVOS_ACT_SEARCH, FPVOS_ACT_RECORD, FPVOS_ACT_CH_MODE, FPVOS_ACT_EXIT } fpvos_act_type;
 typedef struct {
     uint8_t type, cmd, len, data[6]; /* SEND: an air command */
     int     channel;                 /* MOVE; CH_MODE: FPVOS_CH_AUTO, FPVOS_CH_HOP or FPVOS_UI_CH_FIXED */
@@ -83,6 +84,7 @@ typedef struct {
     int  id; /* fpvos_ui_menu_set, or FPVOS_ROW_NONE for a heading or a reading */
     int  heading, disabled, editable, action;
     char name[24], value[48];
+    char list[240];     /* names with commas between, drawn over as many lines as they take in place of name and value */
     const char *reason; /* why it is disabled, or how it goes; NULL */
     const char *help;   /* what the row does, or NULL */
 } fpvos_ui_menu_row;

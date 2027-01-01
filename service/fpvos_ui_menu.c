@@ -41,12 +41,12 @@ typedef struct {
 } setting_t;
 
 static const setting_t SETTINGS[] = {
-    { FPVOS_ROW_HUD, "HUD", "hud", 0, 0, 0 },
-    { FPVOS_ROW_OSD, "Flight controller OSD", "osd_style", 0, 0, 0 },
+    { FPVOS_ROW_HUD, "HUD Style", "hud", 0, 0, 0 },
+    { FPVOS_ROW_OSD, "Betaflight OSD", "osd_style", 0, 0, 0 },
     { FPVOS_ROW_THEME, "Theme", "theme", 0, 0, 0 },
     { FPVOS_ROW_WIDTH, "Max Bandwidth", "width", 0, 0, 0 },
     { FPVOS_ROW_MAX_MCS, "Max MCS", "max_mcs", 0, 0, 0 },
-    { FPVOS_ROW_PROFILE, "Link Profile", "link_profile", 0, 0, 0 },
+    { FPVOS_ROW_PROFILE, "Radio Priority", "link_profile", 0, 0, 0 },
     { FPVOS_ROW_REC_ARM, "Record on Arm", "rec_on_arm", 0, 0, 0 },
     { FPVOS_ROW_CROSSHAIR, "Center Crosshair", "crosshair", 0, 0, 0 },
     { FPVOS_ROW_NO_SIGNAL, "No Signal", "no_signal", 0, 0, 0 },
@@ -71,6 +71,8 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_ZONE, "Timezone", "time_zone", 0, 0, 0 },
     { FPVOS_ROW_AREA, "Area", "", 0, 0, 0 },
     { FPVOS_ROW_COUNTRY, "Country", "", 0, 0, 0 },
+    { FPVOS_ROW_FCC, "FCC Power", "", 0, 0, 0 },
+    { FPVOS_ROW_TONES, "All Tones", "", 0, 0, 0 },
     { FPVOS_ROW_MAX_KBPS, "Max Bitrate", "max_kbps", 0x40u, 4, 0 },
     { FPVOS_ROW_STRIPS, "Strips", "strips", AR8030_CMD_STRIPS, 1, 0 },
     { FPVOS_ROW_MAX_EXP, "Max Exposure", "max_exp", 0x43u, 4, 0 },
@@ -91,11 +93,12 @@ static const setting_t SETTINGS[] = {
     { FPVOS_ROW_STANDBY, "Auto Standby", "standby", CMD_STANDBY, 1, 0 },
     { FPVOS_ROW_STRATEGY, "Video Strategy", "strategy", AR8030_CMD_STRATEGY, 1, 0 },
     { FPVOS_ROW_CHANNEL, "Channel", "", 0, 0, 0 },
-    { FPVOS_ROW_CHANNEL_MODE, "Channel Mode", "", 0, 0, 0 },
+    { FPVOS_ROW_CHANNEL_MODE, "Channel Hop", "", 0, 0, 0 },
     { FPVOS_ROW_BIND, "Bind", "", 0, 0, 0 },
     { FPVOS_ROW_SEARCH, "Find Air Unit", "", 0, 0, 0 },
-    { FPVOS_ROW_RECORD, "Record", "", 0, 0, 0 },
+    { FPVOS_ROW_RECORD, "Recording", "", 0, 0, 0 },
     { FPVOS_ROW_STATS, "Stats", "", 0, 0, 0 },
+    { FPVOS_ROW_EXIT, "Exit to DJI", "", 0, 0, 0 },
 };
 
 static const char *const R_NO_LINK = "Connect an air unit.";
@@ -132,7 +135,7 @@ static mode_t_ mode_of(int32_t v) {
 
 /* 1920x1044@120 is listed as 1080p120, apart from 1080p100 */
 static void mode_label(const mode_t_ *m, char *out, size_t cap) {
-    snprintf(out, cap, "%dp%d", shown_lines(m), listed_fps(m));
+    snprintf(out, cap, "%dp %d fps", shown_lines(m), listed_fps(m));
 }
 
 /* Every mode the air unit has: what it lists, else the ones all have plus what its flags add */
@@ -313,10 +316,16 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
         add_table(c, NULL, l, COUNT(l));
         break;
     }
-    case FPVOS_ROW_HUD_UP: case FPVOS_ROW_HUD_INSET:
-        for (int v = 0; v <= 20; v += 2) {
-            snprintf(t, sizeof t, !v ? (id == FPVOS_ROW_HUD_UP ? "0%%" : "OFF") : id == FPVOS_ROW_HUD_UP ? "UP %d%%" : "%d%%", v);
+    case FPVOS_ROW_HUD_UP:
+        for (int v = -20; v <= 20; v += 2) {
+            snprintf(t, sizeof t, "%s%d%%", v > 0 ? "UP " : v ? "DOWN " : "", abs(v));
             add(c, v, t);
+        }
+        break;
+    case FPVOS_ROW_HUD_INSET:
+        for (int v = 0; v <= 20; v += 2) {
+            snprintf(t, sizeof t, "%d%%", v);
+            add(c, v, v ? t : "OFF");
         }
         break;
     case FPVOS_ROW_SOURCE: add(c, 0, "FPV"); add(c, 1, "SCREEN"); break;
@@ -350,9 +359,11 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
         }
         break;
     case FPVOS_ROW_HUD: add_table(c, NULL, hud_styles, COUNT(hud_styles)); break;
-    case FPVOS_ROW_DEBUG:
-    case FPVOS_ROW_ALERT_GOGGLES: case FPVOS_ROW_ALERT_KEY:
-    case FPVOS_ROW_ALERT_PAIR: case FPVOS_ROW_ALERT_START:
+    case FPVOS_ROW_ALERT_GOGGLES: case FPVOS_ROW_ALERT_KEY: case FPVOS_ROW_ALERT_PAIR: case FPVOS_ROW_ALERT_START:
+        add(c, 0, "OFF");
+        add(c, 1, "BEEP");
+        break;
+    case FPVOS_ROW_DEBUG: case FPVOS_ROW_FCC: case FPVOS_ROW_TONES:
     case FPVOS_ROW_REC_ARM: case FPVOS_ROW_CROSSHAIR: case FPVOS_ROW_STANDBY: add_table(c, NULL, off_on, 2); break;
     case FPVOS_ROW_OSD: add_table(c, NULL, osd_styles, COUNT(osd_styles)); break;
     case FPVOS_ROW_NO_SIGNAL: add(c, 0, "IDLE SCREEN"); add(c, 1, "LAST PICTURE"); break;
@@ -365,13 +376,13 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
     }
     case FPVOS_ROW_MAX_MCS: {
         static const int32_t v[] = { 0, 8, 6, 5, 3, -1 };
-        static const char *const l[] = { "Auto", "MCS 8", "MCS 6", "MCS 5", "MCS 3", "MCS 0" };
+        static const char *const l[] = { "AUTO", "MCS 8", "MCS 6", "MCS 5", "MCS 3", "MCS 0" };
         add_table(c, v, l, 6);
         break;
     }
     case FPVOS_ROW_PROFILE: {
         static const int32_t v[] = { FPVOS_PROFILE_LOW, FPVOS_PROFILE_BALANCED, FPVOS_PROFILE_QUALITY };
-        static const char *const l[] = { "LOW LATENCY", "BALANCED", "QUALITY" };
+        static const char *const l[] = { "STEADY", "BALANCED", "BITRATE" };
         add_table(c, v, l, 3);
         break;
     }
@@ -469,14 +480,14 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
     }
     case FPVOS_ROW_CHANNEL:
         for (int i = 0; i < w->channel_count; i++) {
-            snprintf(t, sizeof t, "CH %d %u", fpvos_ui_ch_number(w->channels[i]), w->mhz[i]);
+            snprintf(t, sizeof t, "%u MHz", w->mhz[i]);
             add(c, w->channels[i], t);
         }
         break;
     case FPVOS_ROW_CHANNEL_MODE:
-        add(c, FPVOS_UI_CH_FIXED, "FIXED");
-        add(c, FPVOS_CH_AUTO, "AUTO");
-        add(c, FPVOS_CH_HOP, "AUTO HOP");
+        add(c, FPVOS_UI_CH_FIXED, "OFF");
+        add(c, FPVOS_CH_AUTO, "WHEN LINKING");
+        add(c, FPVOS_CH_HOP, "ON");
         break;
     default: break;
     }
@@ -488,7 +499,7 @@ void fpvos_ui_menu_list(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, in
 /* ---- rows ---- */
 
 static fpvos_ui_menu_row *row_new(fpvos_ui_menu_row *out, int *n, const char *name) {
-    static fpvos_ui_menu_row spare;
+    static _Thread_local fpvos_ui_menu_row spare; /* the buttons' thread and the drawing one both list the rows */
     fpvos_ui_menu_row *r = *n < FPVOS_UI_MENU_ROWS ? &out[(*n)++] : &spare;
     memset(r, 0, sizeof *r);
     r->id = FPVOS_ROW_NONE;
@@ -509,7 +520,8 @@ static fpvos_ui_menu_row *control(const fpvos_ui_menu *m, const fpvos_ui_menu_wo
     r->id = id;
     fpvos_ui_menu_list(m, w, id, &c);
     const int32_t now = value_now(m, w, id);
-    if (c.current >= 0) snprintf(r->value, sizeof r->value, "%s", c.label[c.current]);
+    if (why == R_NOT_HERE) snprintf(r->value, sizeof r->value, "--"); /* it has none, whatever was wished */
+    else if (c.current >= 0) snprintf(r->value, sizeof r->value, "%s", c.label[c.current]);
     else if (now != FPVOS_UI_MENU_UNSET && id == FPVOS_ROW_PWR) snprintf(r->value, sizeof r->value, "%dmW", (int)now);
     else snprintf(r->value, sizeof r->value, "--");
     if (!why && s->len) why = !w->linked ? R_NO_LINK : !w->can_send ? R_NO_TX : NULL;
@@ -547,6 +559,8 @@ static const char *cam_reason(const fpvos_ui_menu_world *w, uint16_t bit) {
     return (a->camera & bit) == bit ? NULL : R_NOT_HERE;
 }
 
+#define IMAGE_ROW "Image"
+
 static void video_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_ui_menu_row *out, int *n) {
     const fpvos_ui_air *a = w->air;
     fpvos_ui_menu_choices c;
@@ -557,7 +571,27 @@ static void video_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpv
     const int count = air_modes(a, all, FPVOS_UI_MENU_CHOICES);
     int four_three = 0;
     for (int i = 0; i < count; i++) four_three |= is_4x3(&all[i]);
-    control(m, w, out, n, FPVOS_ROW_ASPECT, !w->linked ? R_NO_LINK : !a->have_settings && !a->width ? R_NO_REPORT : !four_three ? R_NOT_HERE : w->armed ? R_ARMED : NULL);
+    if (w->linked && four_three) /* only where the air unit has it, as fpvOS */
+        control(m, w, out, n, FPVOS_ROW_ASPECT, !a->have_settings && !a->width ? R_NO_REPORT : w->armed ? R_ARMED : NULL);
+    if (w->linked && a->strips > 1) control(m, w, out, n, FPVOS_ROW_STRIPS, NULL);
+    const char *camera = !w->linked ? R_NO_LINK : !a->have_info || !a->have_settings ? R_NO_REPORT : !a->camera && !(a->flags & (FPVOS_UI_AIR_MAXEXP | FPVOS_UI_AIR_ANTIFLICKER)) ? R_NOT_HERE : NULL;
+    if (camera) greyed(out, n, IMAGE_ROW, camera);
+    else {
+        fpvos_ui_menu_row *r = row_new(out, n, IMAGE_ROW); /* to its settings, further down */
+        r->action = 1;
+        snprintf(r->value, sizeof r->value, "ENTER: OPEN");
+    }
+    control(m, w, out, n, FPVOS_ROW_ROTATE, cam_reason(w, setting_of(FPVOS_ROW_ROTATE)->cam));
+    control(m, w, out, n, FPVOS_ROW_FOCUS, cam_reason(w, setting_of(FPVOS_ROW_FOCUS)->cam));
+    /* fpvOS has these on its Image view, over the live picture */
+    row_new(out, n, "IMAGE")->heading = 1;
+    static const int image[] = { FPVOS_ROW_EV, FPVOS_ROW_WB, FPVOS_ROW_SAT, FPVOS_ROW_CONTRAST, FPVOS_ROW_SHARP, FPVOS_ROW_DNR, FPVOS_ROW_SCENE };
+    for (int i = 0; i < COUNT(image); i++) control(m, w, out, n, image[i], cam_reason(w, setting_of(image[i])->cam));
+    control(m, w, out, n, FPVOS_ROW_MAX_EXP, !w->linked ? R_NO_LINK : a->flags & FPVOS_UI_AIR_MAXEXP ? NULL : R_NOT_HERE);
+    control(m, w, out, n, FPVOS_ROW_ANTIFLICKER, !w->linked ? R_NO_LINK : a->flags & FPVOS_UI_AIR_ANTIFLICKER ? NULL : R_NOT_HERE);
+    /* and these on its Best Settings card */
+    row_new(out, n, "MODE")->heading = 1;
+    control(m, w, out, n, FPVOS_ROW_MAX_KBPS, !w->linked ? R_NO_LINK : !a->have_info ? R_NO_REPORT : NULL);
     if (w->linked && a->fov[0] && a->width) { /* "WxH@fps:percent" of the sensor's width each mode takes */
         char key[32];
         snprintf(key, sizeof key, "%ux%u@%u:", a->width, a->height, a->fps);
@@ -570,48 +604,48 @@ static void video_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpv
     } else {
         greyed(out, n, "Field of View", w->linked ? R_NOT_HERE : R_NO_LINK);
     }
-    control(m, w, out, n, FPVOS_ROW_MAX_KBPS, !w->linked ? R_NO_LINK : !a->have_info ? R_NO_REPORT : NULL);
-    control(m, w, out, n, FPVOS_ROW_STRIPS, !w->linked ? R_NO_LINK : a->strips > 1 ? NULL : R_NOT_HERE);
-    control(m, w, out, n, FPVOS_ROW_MAX_EXP, !w->linked ? R_NO_LINK : a->flags & FPVOS_UI_AIR_MAXEXP ? NULL : R_NOT_HERE);
-    control(m, w, out, n, FPVOS_ROW_ANTIFLICKER, !w->linked ? R_NO_LINK : a->flags & FPVOS_UI_AIR_ANTIFLICKER ? NULL : R_NOT_HERE);
-    for (int id = FPVOS_ROW_ROTATE; id <= FPVOS_ROW_FOCUS; id++) control(m, w, out, n, id, cam_reason(w, setting_of(id)->cam));
 }
 
 static void radio_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_ui_menu_row *out, int *n) {
     const fpvos_ui_air *a = w->air;
     const char *power = !w->linked ? R_NO_LINK : a->power && a->have_info ? NULL : R_NO_REPORT;
-    /* Bind stays in sight while linked, greyed, saying how to get at it */
-    fpvos_ui_menu_row *r = row_new(out, n, "Bind");
-    r->id = FPVOS_ROW_BIND;
-    r->action = 1;
-    snprintf(r->value, sizeof r->value, "%s", w->binding ? "OK: CANCEL" : "OK: BIND");
-    static char left[48];
-    snprintf(left, sizeof left, "Binding: %d seconds remaining.", w->bind_s);
-    if (w->binding) r->reason = left;
-    else if (w->bind_state == FPVOS_BIND_FAILED) r->reason = "No air unit found. Press OK to retry.";
-    else if (w->bind_state == FPVOS_BIND_OK) r->reason = "Binding succeeded.";
-    if (!w->can_send) { r->disabled = 1; r->action = 0; r->reason = R_NO_TX; }
-    else if (w->linked) { r->disabled = 1; r->action = 0; if (!r->reason) r->reason = "Shut down the air unit first."; }
-    else if (w->bind_armed && !w->binding) { r->disabled = 1; r->action = 0; r->reason = R_ARMED; }
-    if (!w->linked) {
+    if (!w->linked) { /* as fpvOS: pairing comes first, the rest is there with a link */
+        fpvos_ui_menu_row *r = row_new(out, n, "Bind");
+        r->id = FPVOS_ROW_BIND;
+        r->action = 1;
+        snprintf(r->value, sizeof r->value, "%s", w->binding ? "CANCEL" : "START");
+        static _Thread_local char left[48]; /* as `spare` */
+        snprintf(left, sizeof left, "Binding: %d seconds remaining.", w->bind_s);
+        if (w->binding) r->reason = left;
+        else if (w->bind_state == FPVOS_BIND_FAILED) r->reason = "No air unit found. Press OK to retry.";
+        else if (w->bind_state == FPVOS_BIND_OK) r->reason = "Binding succeeded.";
+        if (!w->can_send) r->disabled = 1, r->action = 0, r->reason = R_NO_TX;
+        else if (w->bind_armed && !w->binding) r->disabled = 1, r->action = 0, r->reason = R_ARMED;
         /* listening only, so also with transmit off; pairing has a channel of its own */
         r = row_new(out, n, "Find Air Unit");
         r->id = FPVOS_ROW_SEARCH;
         r->action = !w->binding && !w->searching;
         r->disabled = w->binding;
+        if (w->binding) r->reason = "Pairing has a channel of its own.";
         if (w->searching) snprintf(r->value, sizeof r->value, "SEARCHING CH %d", w->searching);
-        else snprintf(r->value, sizeof r->value, "OK: SEARCH");
+        else snprintf(r->value, sizeof r->value, "START");
+        reading(out, n, "VRX Radio Firmware", "OPEN8030"); /* the only one there is here */
+        return;
     }
-    control(m, w, out, n, FPVOS_ROW_CHANNEL, !w->linked ? R_NO_LINK : !w->can_send ? R_NO_TX : w->armed ? R_ARMED : NULL);
+    fpvos_ui_menu_row *r = control(m, w, out, n, FPVOS_ROW_CHANNEL, !w->can_send ? R_NO_TX : w->armed ? R_ARMED : NULL);
+    if (r->value[0] != '-') {
+        const size_t at = strlen(r->value);
+        snprintf(r->value + at, sizeof r->value - at, "  %s", w->channel_mode == FPVOS_CH_HOP ? "HOP" : w->channel_mode == FPVOS_CH_AUTO ? "AUTO" : "FIXED");
+    }
     control(m, w, out, n, FPVOS_ROW_CHANNEL_MODE, w->armed ? R_ARMED : NULL);
     control(m, w, out, n, FPVOS_ROW_PWR_MODE, power);
     control(m, w, out, n, FPVOS_ROW_PWR, power);
     control(m, w, out, n, FPVOS_ROW_MAX_MCS, NULL);
     control(m, w, out, n, FPVOS_ROW_WIDTH, w->armed ? R_ARMED : NULL);
-    reading(out, n, "VRX Radio Firmware", "OPEN8030"); /* the only one there is here */
+    reading(out, n, "VRX Radio Firmware", "OPEN8030");
     control(m, w, out, n, FPVOS_ROW_PROFILE, NULL);
-    control(m, w, out, n, FPVOS_ROW_STRATEGY, !w->linked ? R_NO_LINK : a->have_settings ? NULL : R_NO_REPORT);
-    control(m, w, out, n, FPVOS_ROW_STANDBY, !w->linked ? R_NO_LINK : a->low_setting >= 0 ? NULL : R_NO_REPORT);
+    control(m, w, out, n, FPVOS_ROW_STANDBY, a->low_setting >= 0 ? NULL : R_NO_REPORT);
+    control(m, w, out, n, FPVOS_ROW_STRATEGY, a->have_settings ? NULL : R_NO_REPORT); /* not in fpvOS */
 }
 
 /* The serial's prefix by model number, as stock shows it */
@@ -620,9 +654,7 @@ static const char *sn_prefix(int prj) {
     return prj == 100 ? "P1_Sky_" : prj >= 0 && prj < COUNT(names) ? names[prj] : "AvatarX_";
 }
 
-#define CAPS_LINE 28 /* characters of capability names on one row */
-
-/* What the air unit has on: the names, wrapped over as few rows as they take */
+/* What the air unit has on, as it names it: one row, over as many lines as it takes */
 static void capability_rows(const fpvos_ui_air *a, fpvos_ui_menu_row *out, int *n) {
     static const struct {
         uint8_t feature, flag;
@@ -636,31 +668,24 @@ static void capability_rows(const fpvos_ui_air *a, fpvos_ui_menu_row *out, int *
         { 0, FPVOS_UI_AIR_PWR400, "TX Power 400mW" },                  { 0, FPVOS_UI_AIR_MAXEXP, "Exposure Cap" },
         { 0, FPVOS_UI_AIR_ANTIFLICKER, "Anti-Flicker" },
     };
-    char line[CAPS_LINE + 1] = "";
-    int rows = 0;
+    char names[sizeof out->list] = "";
     for (int i = 0; i < COUNT(caps); i++) {
         if (!(a->features & caps[i].feature) && !(a->have_info && a->flags & caps[i].flag)) continue;
-        const size_t used = strlen(line);
-        if (used && used + 2u + strlen(caps[i].name) > CAPS_LINE) {
-            reading(out, n, rows++ ? "" : "Capabilities", line);
-            line[0] = 0;
-        }
-        const size_t at = strlen(line);
-        snprintf(line + at, sizeof line - at, "%s%s", at ? ", " : "", caps[i].name);
+        const size_t at = strlen(names);
+        snprintf(names + at, sizeof names - at, "%s%s", at ? ", " : "", caps[i].name);
     }
-    if (*line || !rows) reading(out, n, rows ? "" : "Capabilities", line);
+    if (!*names) return;
+    row_new(out, n, "CAPABILITIES")->heading = 1;
+    snprintf(row_new(out, n, "Capabilities")->list, sizeof names, "%s", names);
 }
 
 static void info_rows(const fpvos_ui_menu_world *w, fpvos_ui_menu_row *out, int *n) {
     const fpvos_ui_air *a = w->air;
-    const int info = w->linked && a->have_info;
-    char t[48] = "";
     row_new(out, n, "AIR UNIT")->heading = 1;
     reading(out, n, "Model", w->linked ? a->model : "");
-    if (w->linked && a->temp_c != AR8030_NO_TEMP) snprintf(t, sizeof t, "%d C", a->temp_c);
-    reading(out, n, "Temperature", t);
+    /* stock's placeholders until the air unit has said */
     const int ver = w->linked && a->have_version && a->hw;
-    char hw[24] = "", sn[32] = "", sw[32] = "";
+    char hw[24] = "-.-", sn[32] = "--------", sw[32] = "-.-.-";
     if (ver && a->have_rf_hw) snprintf(hw, sizeof hw, "%d.%d-%d.%d", a->hw >> 4, a->hw & 15, a->rf_hw >> 4, a->rf_hw & 15);
     const int prj = w->linked ? fpvos_ui_air_prj(a) : 0;
     if (ver && prj > 0 && !(prj == 100 && !a->chipid)) snprintf(sn, sizeof sn, "%s%06X", sn_prefix(prj), (unsigned)(a->chipid & 0xffffffu));
@@ -668,17 +693,17 @@ static void info_rows(const fpvos_ui_menu_world *w, fpvos_ui_menu_row *out, int 
     reading(out, n, "HW Version", hw);
     reading(out, n, "SN", sn);
     reading(out, n, "SW Version", sw);
+    if (!w->linked || !a->have_info) return; /* only fpvOS's air app says the rest */
     row_new(out, n, "FPVOS")->heading = 1;
-    reading(out, n, "fpvOS", info ? a->os : "");
-    reading(out, n, "kestrel-air", info ? a->version : "");
+    reading(out, n, "fpvOS", a->os);
+    reading(out, n, "kestrel-air", a->version);
     char driver[40] = "";
-    if (info && a->radio[0]) snprintf(driver, sizeof driver, "ar_libre %s", a->radio);
+    if (a->radio[0]) snprintf(driver, sizeof driver, "ar_libre %s", a->radio);
     reading(out, n, "Radio Driver", driver);
-    reading(out, n, "Radio Firmware", info ? a->radio_fw : "");
-    reading(out, n, "Kernel", info ? a->kernel : "");
-    reading(out, n, "Camera", info ? a->sensor : "");
-    if (w->linked) capability_rows(a, out, n);
-    else reading(out, n, "Capabilities", "");
+    reading(out, n, "Radio Firmware", !strcmp(a->radio_fw, "open8030") ? "Open8030" : !strcmp(a->radio_fw, "stock") ? "Stock" : a->radio_fw);
+    reading(out, n, "Kernel", a->kernel);
+    reading(out, n, "Camera", a->sensor);
+    capability_rows(a, out, n);
 }
 
 /* the goggles' tabs, and SERIAL */
@@ -687,13 +712,14 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
     case FPVOS_TAB_HUD:
         control(m, w, out, n, FPVOS_ROW_HUD, NULL);
         control(m, w, out, n, FPVOS_ROW_OSD, NULL);
-        control(m, w, out, n, FPVOS_ROW_CROSSHAIR, NULL);
-        control(m, w, out, n, FPVOS_ROW_VOLTS, NULL);
+        if (value_now(m, w, FPVOS_ROW_HUD) == 1) control(m, w, out, n, FPVOS_ROW_VOLTS, NULL); /* the canopy's */
         control(m, w, out, n, FPVOS_ROW_CLOCK, NULL);
         control(m, w, out, n, FPVOS_ROW_DYNAMIC, NULL);
         LATER("Trick Score", "Trick Library");
+        control(m, w, out, n, FPVOS_ROW_CROSSHAIR, NULL); /* not in fpvOS */
         break;
     case FPVOS_TAB_DISPLAY:
+        reading(out, n, "Screen Mode", "1080p 60 Hz"); /* the goggles' panels have one */
         control(m, w, out, n, FPVOS_ROW_THEME, NULL);
         LATER("Background Video");
         control(m, w, out, n, FPVOS_ROW_PICTURE, NULL);
@@ -701,21 +727,21 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
         control(m, w, out, n, FPVOS_ROW_HUD_UP, NULL);
         control(m, w, out, n, FPVOS_ROW_HUD_INSET, NULL);
         control(m, w, out, n, FPVOS_ROW_NO_SIGNAL, NULL);
-        LATER("#ADVANCED", "Calibrate Screen", "Screen Mode");
+        LATER("#ADVANCED", "Calibrate Screen");
         control(m, w, out, n, FPVOS_ROW_SYNC, !w->linked ? R_NO_LINK : !w->air->have_info ? R_NO_REPORT :
                 w->air->camlock[0] ? NULL : R_NOT_HERE);
-        LATER("Sync Margin", "Frame Mode");
+        reading(out, n, "Frame Mode", "FULL DECODE"); /* the decoder gives whole pictures */
         break;
     case FPVOS_TAB_DVR:
         control(m, w, out, n, FPVOS_ROW_SOURCE, w->recording ? "Stop recording first." : w->armed ? R_ARMED : NULL);
         {
-            fpvos_ui_menu_row *r = row_new(out, n, "Record");
+            fpvos_ui_menu_row *r = row_new(out, n, "Recording");
             r->id = FPVOS_ROW_RECORD;
             r->action = 1;
-            snprintf(r->value, sizeof r->value, "%s", w->recording ? "OK: STOP" : "OK: START");
+            snprintf(r->value, sizeof r->value, "%s", w->recording ? "STOP" : "START");
         }
         control(m, w, out, n, FPVOS_ROW_REC_ARM, NULL);
-        LATER("Gallery");
+        LATER("Audio Record", "Wind Filter", "Gallery");
         reading(out, n, "Folder", w->folder);
         {
             char room[24] = "";
@@ -723,13 +749,13 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
             else if (w->free_mb >= 0) snprintf(room, sizeof room, "%d MB", w->free_mb);
             reading(out, n, "Space Left", room);
         }
-        LATER("USB Storage", "Format DVR", "When Signal Lost");
+        LATER("USB Storage", "Format SD Card");
         break;
     case FPVOS_TAB_ALERTS: {
         const char *const quiet = w->no_buzzer ? "The goggles' buzzer cannot be reached." : NULL;
         row_new(out, n, "AIR UNIT")->heading = 1;
         control(m, w, out, n, FPVOS_ROW_ALERT_AIR, NULL);
-        row_new(out, n, "GOGGLES")->heading = 1;
+        row_new(out, n, "GROUND UNIT")->heading = 1;
         control(m, w, out, n, FPVOS_ROW_ALERT_GOGGLES, quiet);
         LATER("Battery Type", "Battery Cells", "Voltage Offset");
         row_new(out, n, "OTHER")->heading = 1;
@@ -738,17 +764,13 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
         control(m, w, out, n, FPVOS_ROW_ALERT_KEY, quiet);
         control(m, w, out, n, FPVOS_ROW_ALERT_PAIR, quiet);
         control(m, w, out, n, FPVOS_ROW_ALERT_START, quiet);
+        control(m, w, out, n, FPVOS_ROW_TONES, quiet); /* not in fpvOS */
         break;
     }
     case FPVOS_TAB_SYSTEM:
-        LATER("WiFi AP");
+        reading(out, n, "WiFi", "N/A");
+        LATER("RC Stick control");
         control(m, w, out, n, FPVOS_ROW_DEBUG, NULL);
-        {
-            fpvos_ui_menu_row *r = row_new(out, n, "Stats"); /* fpvOS's latency and link graphs */
-            r->id = FPVOS_ROW_STATS;
-            r->action = 1;
-            snprintf(r->value, sizeof r->value, "OK: OPEN");
-        }
         row_new(out, n, "WHERE YOU FLY")->heading = 1;
         control(m, w, out, n, FPVOS_ROW_LICENCE, NULL);
         control(m, w, out, n, FPVOS_ROW_AREA, NULL);
@@ -762,14 +784,31 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
         reading(out, n, "Build", __DATE__);
         reading(out, n, "Version", TG_FPVOS_VERSION);
         reading(out, n, "Decoder", "H.265 hardware");
+        {
+            fpvos_ui_menu_row *r = row_new(out, n, "Stats"); /* fpvOS's latency and link graphs */
+            r->id = FPVOS_ROW_STATS;
+            r->action = 1;
+            snprintf(r->value, sizeof r->value, "ENTER: OPEN");
+        }
+        /* not in fpvOS: after its rows, which so keep their places */
+        row_new(out, n, "DJI GOGGLES")->heading = 1;
+        control(m, w, out, n, FPVOS_ROW_FCC, w->armed || w->bind_armed ? R_ARMED : NULL);
+        {
+            fpvos_ui_menu_row *r = row_new(out, n, "Exit to DJI");
+            r->id = FPVOS_ROW_EXIT;
+            r->action = !w->armed && !w->bind_armed;
+            r->disabled = !r->action;
+            r->reason = r->action ? NULL : R_ARMED;
+            snprintf(r->value, sizeof r->value, "ENTER: EXIT");
+        }
         break;
     case FPVOS_TAB_SERIAL: {
         const fpvos_ui_air *a = w->air;
         char frames[40] = "", data[40] = "";
         if (w->linked) {
-            snprintf(frames, sizeof frames, "%u (%u/s)", (unsigned)a->serial_frames, (unsigned)a->serial_fps);
-            snprintf(data, sizeof data, "%u KB (%u.%u KB/s)", (unsigned)(a->serial_bytes / 1024u), (unsigned)(a->serial_bps / 1024u),
-                     (unsigned)(a->serial_bps % 1024u * 10u / 1024u));
+            snprintf(frames, sizeof frames, "%u  (%u/s)", (unsigned)a->serial_frames, (unsigned)a->serial_fps);
+            if (a->serial_bps >= 1000u) snprintf(data, sizeof data, "%u.%u KB/s", (unsigned)(a->serial_bps / 1000u), (unsigned)(a->serial_bps % 1000u / 100u));
+            else snprintf(data, sizeof data, "%u B/s", (unsigned)a->serial_bps);
         }
         row_new(out, n, "FLIGHT CONTROLLER")->heading = 1;
         reading(out, n, "Receiving", !w->linked ? "" : a->serial_live ? "MSP" : "NOTHING");
@@ -781,70 +820,117 @@ static void other_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
     }
 }
 
-/* What each row does, shown at the foot of the panel */
-static const char *help_of(const char *name) {
+/* What each row does, shown at the foot of the panel: fpvOS's words (ui/menu_rows.cpp), changed where the goggles differ */
+static const char *help_of(const fpvos_ui_menu_row *r) {
     static const struct {
+        int id; /* where a name is on more than one row */
         const char *name, *text;
     } help[] = {
-        { "HUD", "The panels with the link, battery and flight figures, and their style." },
-        { "Flight controller OSD", "How the flight controller's own text is drawn over the picture, if at all." },
-        { "Center Crosshair", "A mark at the middle of the picture to aim by." },
-        { "Theme", "The colours of the HUD and of these menus." },
-        { "No Signal", "What shows when the picture stops: the idle screen, or the last picture held." },
-        { "Battery", "When this battery is low or critical: beeps, a warning on the screen, or both." },
-        { "Recording", "Beeps as a recording starts, stops or fails, REC on the screen, or both." },
-        { "Link", "Amber screen edges for a weak link, red for a very weak one or a stopped picture." },
-        { "Canopy Voltage", "The large voltage figure: per cell, or the whole pack." },
-        { "Clock", "The time at the top of the screen, always or only without a picture." },
-        { "UI Scaling", "Size of the HUD's panels." },
-        { "HUD Height", "Moves the HUD's panels up the screen." },
-        { "HUD Inset", "Brings the HUD's panels in from the edges, for optics that cut them off." },
-        { "Source", "What REC captures: the FPV stream, or the screen." },
-        { "Refresh Sync", "LEAD: the camera takes its pictures in time with this screen, so each waits less to be shown. TIGHT waits less still, with a few more late." },
-        { "Picture Size", "Shrink the whole picture if your optics clip the edges." },
-        { "Record", "Starts or stops a recording; the record button does the same." },
-        { "Folder", "Where the video as received is written. DJI's recorder has its own place." },
-        { "Space Left", "Room left there." },
-        { "Debug", "Shows processor, memory and picture rate in the top left corner." },
-        { "Amateur Licence", "Whether you hold an amateur radio licence. With it, your region's amateur band reads OK." },
-        { "Area", "Where you fly, starting with the part of the world. Sets the clock and the channel rules." },
-        { "Country", "The country you fly in: its rules for the radio's channels." },
-        { "Timezone", "Which of the country's time zones the clock shows. The channel rules are the country's either way." },
-        { "Key Press", "A click for each press in these menus." },
-        { "Pairing Tones", "Beeps while pairing waits, a long one once paired, three if it fails." },
-        { "Startup Tone", "A short tune when a session starts." },
-        { "Record on Arm", "Starts a recording when you arm and stops it when you disarm." },
-        { "Video Mode", "Picture height and rate from the camera. A higher rate shows movement sooner." },
-        { "Aspect Ratio", "16:9 fills the screen. 4:3 uses more of the sensor, with bars at the sides." },
-        { "Field of View", "How much of the sensor's width the current mode takes." },
-        { "Max Bitrate", "The most the encoder may send. AUTO follows what the link carries." },
-        { "Strips", "Sends each picture in parts, so that decoding starts before the whole of it is in." },
-        { "Max Exposure", "The longest the shutter stays open. Shorter is sharper and darker." },
-        { "Anti-Flicker", "Matches the shutter to mains lighting so that the picture does not pulse." },
-        { "Rotate", "Turns the picture over, for a camera mounted upside down." },
-        { "Scene", "The camera's colour and contrast preset." },
-        { "EV", "Makes the whole picture darker or brighter." },
-        { "White Balance", "Colour of the light. Lock keeps what Auto has found." },
-        { "Saturation", "Strength of the colours." },
-        { "Contrast", "Difference between dark and light." },
-        { "Sharpness", "Edge enhancement. High values show noise." },
-        { "3D DNR", "Noise reduction over several pictures. High values smear movement." },
-        { "Focus Mode", "How the camera focuses." },
-        { "Bind", "Pairs these goggles with an air unit. Put it in pairing mode first: hold its bind button until the LED turns red." },
-        { "Find Air Unit", "Listens on each channel for the paired air unit." },
-        { "Channel", "Moves the air unit and the goggles to another channel." },
-        { "Channel Mode", "AUTO: a quiet channel when linking. AUTO HOP: the air unit chooses." },
-        { "TX Power Mode", "FIXED stays at the level. The goggles do not steer AUTO yet." },
-        { "Video Strategy", "RACE keeps delay low. WING gives video more of the link: sharper, less margin when weak." },
-        { "Max MCS", "The fastest modulation to ask for. Lower holds further and carries less." },
-        { "Link Profile", "LOW LATENCY steps down sooner. QUALITY holds high rates longer." },
-        { "TX Power", "The air unit's transmit power. More power means more heat." },
-        { "Max Bandwidth", "Widest radio channel to use. Wider carries more bitrate and reaches less far." },
-        { "VRX Radio Firmware", "The radio program these goggles run." },
-        { "Auto Standby", "The air unit sends at low power until you arm." },
+        { FPVOS_ROW_ALERT_AIR, NULL, "When the quad's flight pack runs low, and again when critical, as its flight controller says: set in Betaflight "
+          "(its warning cell voltages), read from its OSD's battery warning or over MSP. BEEP sounds the alarm; SCREEN turns the canopy's voltage and CELL track amber, then red and blinking, "
+          "with LOW BATT or LAND NOW." },
+        { FPVOS_ROW_ALERT_GOGGLES, NULL, "BEEP sounds the alarm when the goggles' own battery runs low, and again when critical." },
+        { FPVOS_ROW_ALERT_REC, NULL, "BEEP: a tone when a recording starts, ends, or would not start. SCREEN: REC on the HUD's left panel while recording. Its "
+          "dot is hollow when the air unit's video is saved as it comes, whole when the screen is recorded." },
+        { FPVOS_ROW_RECORD, NULL, "Start or stop recording; the record button does the same." },
+        { FPVOS_ROW_NONE, "Betaflight OSD", "Draw Betaflight's own OSD across the screen, and in which letters." },
+        { FPVOS_ROW_NONE, "Center Crosshair", "A mark at the middle of the picture to aim by." },
+        { FPVOS_ROW_NONE, "Canopy Voltage", "The canopy's headline voltage: per cell reads the same on any pack size." },
+        { FPVOS_ROW_NONE, "Clock", "When the time is shown at the top of the screen, and how it is written." },
+        { FPVOS_ROW_NONE, "Dynamic HUD", "Move the panels horizontally and vertically with the aircraft's camera IMU or flight-controller attitude, while "
+          "keeping them level." },
+        { FPVOS_ROW_NONE, "Screen Mode", "The screen's size and rate." },
+        { FPVOS_ROW_NONE, "Theme", "Which hues carry which meaning." },
+        { FPVOS_ROW_NONE, "Picture Size", "Shrink the whole picture if your optics clip the edges." },
+        { FPVOS_ROW_NONE, "UI Scaling", "Size of the HUD's panels." },
+        { FPVOS_ROW_NONE, "HUD Height", "Move the HUD up or down the screen, in steps of 2% of its height. What is at the top stays on the screen." },
+        { FPVOS_ROW_NONE, "HUD Inset", "Bring the HUD in from the screen's edges, towards the centre, for optics that cut the edges off. Nothing changes size: "
+          "Picture Size shrinks the whole picture instead." },
+        { FPVOS_ROW_NONE, "No Signal", "What the screen shows when the video stops." },
+        { FPVOS_ROW_NONE, "Refresh Sync", "LEAD: the camera takes its pictures in time with this screen, so each waits less to be shown. LEAD TIGHT waits less still, "
+          "with a few more late." },
+        { FPVOS_ROW_NONE, "Frame Mode", "How pictures go from the radio to the screen." },
+        { FPVOS_ROW_NONE, "Source", "What REC captures: the FPV stream, or the screen." },
+        { FPVOS_ROW_NONE, "Record on Arm", "REC starts when the aircraft arms, and stops when it disarms." },
+        { FPVOS_ROW_NONE, "Folder", "Where recordings of the FPV stream are written. DJI's recorder has its own place." },
+        { FPVOS_ROW_NONE, "Space Left", "Room remaining on the recordings partition." },
+        { FPVOS_ROW_NONE, "Link", "The screen's edge amber for a weak link, red for a very weak link or stalled video." },
+        { FPVOS_ROW_NONE, "Key Press", "A click for each key pressed in these menus." },
+        { FPVOS_ROW_NONE, "Pairing Tones", "The pairing window's tones: binding, bound, and failed." },
+        { FPVOS_ROW_NONE, "Startup Tone", "A short chirp as the receiver comes up, ready to link." },
+        { FPVOS_ROW_NONE, "All Tones", "OFF silences every tone of fpvOS here, whatever the rows above say. The goggles' own battery warning is DJI's and stays." },
+        { FPVOS_ROW_NONE, "WiFi", "This receiver has no WiFi or spectator video service." },
+        { FPVOS_ROW_NONE, "Debug", "Show what this receiver is spending in the top left corner, menu open or not, each second: how often the HUD is drawn and its "
+          "slowest drawing, each CPU core, memory in use, and pictures decoded. Each core and memory turn amber from 75% and red from 90%." },
+        { FPVOS_ROW_NONE, "Stats", "The link's and the latency's graphs." },
+        { FPVOS_ROW_NONE, "Amateur Licence", "Whether you hold an amateur radio licence. With it, the amateur band of your country's ITU region reads OK on the channel "
+          "page; your licence sets the power." },
+        { FPVOS_ROW_NONE, "Area", "Where you fly, starting with the part of the world. Sets the clock and which channels the channel page allows." },
+        { FPVOS_ROW_NONE, "Country", "The country you fly in: its rules for the radio's channels." },
+        { FPVOS_ROW_NONE, "Timezone", "Which of the country's time zones the clock shows. The channel rules are the country's either way." },
+        { FPVOS_ROW_NONE, "FCC Power", "ON: the goggles may send at the FCC limit wherever they are. Check your local law. The radio restarts once the menu is closed, some "
+          "seconds without video." },
+        { FPVOS_ROW_NONE, "Exit to DJI", "Ends fpvOS and gives the goggles back to DJI's own system. Select Aircraft > FPVOS brings you back here." },
+        { FPVOS_ROW_NONE, "Build", "When this receiver application was built." },
+        { FPVOS_ROW_NONE, "Version", "The receiver application version." },
+        { FPVOS_ROW_NONE, "Decoder", "The hardware video decoder." },
+        { FPVOS_ROW_NONE, "Video Mode", "The size of the picture the air unit sends and how many it sends a second." },
+        { FPVOS_ROW_NONE, "Aspect Ratio", "16:9: the camera's whole width. 4:3: the middle of it at full height, with black bars at the sides: fewer pixels to send "
+          "each picture. The camera restarts, about a second without video, and Video Mode then lists the modes of the shape picked." },
+        { FPVOS_ROW_NONE, "Strips", "Each picture sent as strips of rows, the top one out of the air unit's encoder sooner: lower latency. More strips: lower still, "
+          "but less detail in each and more joins where they meet. OFF: whole pictures." },
+        { FPVOS_ROW_NONE, "Image", "How the picture looks: brightness, white balance, saturation, contrast, sharpness, noise, exposure and flicker, "
+          "whichever the air unit has." },
+        { FPVOS_ROW_NONE, "Rotate", "Turns the picture over, for a camera mounted upside down." },
+        { FPVOS_ROW_NONE, "Focus Mode", "ON: the middle of the picture gets more of the bitrate, its sides coded coarser. AUTO: only while the link is at its lowest "
+          "MCS. OFF: never." },
+        { FPVOS_ROW_NONE, "EV", "Makes the whole picture darker or brighter." },
+        { FPVOS_ROW_NONE, "White Balance", "Colour of the light. Lock keeps what Auto has found." },
+        { FPVOS_ROW_NONE, "Saturation", "Strength of the colours." },
+        { FPVOS_ROW_NONE, "Contrast", "Difference between dark and light." },
+        { FPVOS_ROW_NONE, "Sharpness", "Edge enhancement. High values show noise." },
+        { FPVOS_ROW_NONE, "3D DNR", "Noise reduction over several pictures. High values smear movement." },
+        { FPVOS_ROW_NONE, "Scene", "The camera's colour and contrast preset." },
+        { FPVOS_ROW_NONE, "Max Exposure", "The longest the shutter stays open. Shorter is sharper and darker." },
+        { FPVOS_ROW_NONE, "Anti-Flicker", "Matches the shutter to mains lighting so that the picture does not pulse." },
+        { FPVOS_ROW_NONE, "Max Bitrate", "The most the encoder may send. AUTO follows what the link carries." },
+        { FPVOS_ROW_NONE, "Field of View", "How much of the sensor's width the current mode takes." },
+        { FPVOS_ROW_NONE, "Bind", "Pairs this VRX with an air unit. Put the air unit in its pairing mode first: hold its bind button until the LED turns red." },
+        { FPVOS_ROW_NONE, "Find Air Unit", "Listens on each channel for the paired air unit." },
+        { FPVOS_ROW_NONE, "Channel", "Where the link sits and what your country allows on every channel. OK opens the channels." },
+        { FPVOS_ROW_NONE, "Channel Hop", "ON: the air unit hops by itself. WHEN LINKING: a quiet channel is taken as the link connects. Picking a channel on "
+          "RADIO > Channel turns it off." },
+        { FPVOS_ROW_NONE, "TX Power Mode", "FIXED holds the TX Power level. The goggles do not steer AUTO yet." },
+        { FPVOS_ROW_NONE, "TX Power", "Radio output. More reaches further and runs hotter." },
+        { FPVOS_ROW_NONE, "Max MCS", "The highest receive MCS allowed by Open8030." },
+        { FPVOS_ROW_NONE, "Max Bandwidth", "How wide the video link may go; below it the link picks its width from the signal. 40 on a strong link: more bitrate, a "
+          "shorter radio frame, less range. Narrower reaches further." },
+        { FPVOS_ROW_NONE, "VRX Radio Firmware", "This VRX's own radio firmware. The air unit's is not changed." },
+        { FPVOS_ROW_NONE, "Radio Priority", "STEADY steps the rate down sooner: fewer late pictures, a softer picture. BITRATE holds high rates longer: the most "
+          "picture, more of them late. BALANCED is the default." },
+        { FPVOS_ROW_NONE, "Auto Standby", "The air unit sends at low power until you arm." },
+        { FPVOS_ROW_NONE, "Video Strategy", "RACE keeps delay low. WING gives video more of the link: sharper, less margin when weak." },
+        { FPVOS_ROW_NONE, "Model", "The air unit on the other end of the link, as it reports itself." },
+        { FPVOS_ROW_NONE, "HW Version", "As stock shows it: the board's version, then the RF board's." },
+        { FPVOS_ROW_NONE, "SN", "As stock shows it: the model, then the radio chip's ID. Caddx's air app always reports 0 there, so an Ascent reads H_Sky_000000." },
+        { FPVOS_ROW_NONE, "SW Version", "The Caddx firmware on the air unit, as stock shows it. With fpvOS it is the stock firmware fpvOS runs on." },
+        { FPVOS_ROW_NONE, "fpvOS", "The fpvOS air image the unit was flashed with." },
+        { FPVOS_ROW_NONE, "kestrel-air", "fpvOS's air app: it runs the camera and the radio in place of Caddx's." },
+        { FPVOS_ROW_NONE, "Radio Driver", "What drives the AR8030 radio on the air unit." },
+        { FPVOS_ROW_NONE, "Radio Firmware", "What runs on the air unit's AR8030 radio chip: the stock firmware, or Open8030, the open one (Lite and Lite+)." },
+        { FPVOS_ROW_NONE, "Kernel", "The air unit's Linux kernel (the stock one)." },
+        { FPVOS_ROW_NONE, "Camera", "The camera's image sensor." },
+        { FPVOS_ROW_NONE, "Capabilities", "What this air unit has on, as it names it." },
+        { FPVOS_ROW_NONE, "Receiving", "Whether MSP frames from the flight controller are coming in now." },
+        { FPVOS_ROW_NONE, "Frames", "MSP frames received and understood, with the rate." },
+        { FPVOS_ROW_NONE, "Data", "Flight controller frames arriving, in bytes a second." },
     };
+    if (r->id == FPVOS_ROW_HUD) /* what a canopy reads and where from */
+        return !strcmp(r->value, "CANOPY") ? "Battery, flight mode and GPS come from the flight controller (polled over MSP) and the HUD's movement from the camera's "
+                                             "IMU.\nLink quality is still read off Betaflight's OSD: enable that element there."
+                                           : "Which overlay is drawn over the video.";
     for (int i = 0; i < COUNT(help); i++)
-        if (!strcmp(help[i].name, name)) return help[i].text;
+        if (help[i].name ? !strcmp(help[i].name, r->name) : help[i].id == r->id) return help[i].text;
     return NULL;
 }
 
@@ -857,7 +943,7 @@ int fpvos_ui_menu_rows(const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int
     default: other_rows(m, w, tab, out, &n); break;
     }
     for (int i = 0; i < n; i++)
-        if (!out[i].heading) out[i].help = help_of(out[i].name);
+        if (!out[i].heading) out[i].help = help_of(&out[i]);
     return n;
 }
 
@@ -1029,6 +1115,10 @@ void fpvos_ui_menu_key(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_btn
     }
     if (m->stage == FPVOS_UI_MENU_CLOSED) {
         if (key == FPVOS_KEY_OK) m->stage = FPVOS_UI_MENU_PICK;
+        else if (key == FPVOS_KEY_BACK && w->binding) { /* these goggles have no bind button to press again */
+            const fpvos_ui_menu_act a = { .type = FPVOS_ACT_BIND };
+            act(m, &a);
+        }
         return;
     }
     if (m->stage == FPVOS_UI_MENU_PICK) {
@@ -1101,10 +1191,16 @@ void fpvos_ui_menu_key(fpvos_ui_menu *m, const fpvos_ui_menu_world *w, fpvos_btn
         } else if (r && r->action && r->id == FPVOS_ROW_SEARCH) {
             const fpvos_ui_menu_act a = { .type = FPVOS_ACT_SEARCH };
             act(m, &a);
+        } else if (r && r->action && !strcmp(r->name, IMAGE_ROW)) {
+            for (int i = 0; i < n; i++)
+                if (rows[i].heading && !strcmp(rows[i].name, "IMAGE")) m->row = row_step(rows, n, i, 0);
         } else if (r && r->action && r->id == FPVOS_ROW_STATS) {
             m->stats_open = 1;
         } else if (r && r->action && r->id == FPVOS_ROW_RECORD) {
             const fpvos_ui_menu_act a = { .type = FPVOS_ACT_RECORD };
+            act(m, &a);
+        } else if (r && r->action && r->id == FPVOS_ROW_EXIT) {
+            const fpvos_ui_menu_act a = { .type = FPVOS_ACT_EXIT };
             act(m, &a);
         } else if (r && r->editable) {
             fpvos_ui_menu_choices c;
@@ -1162,6 +1258,8 @@ void fpvos_ui_menu_init(fpvos_ui_menu *m) {
     m->want[FPVOS_ROW_PICTURE] = 100;
     m->want[FPVOS_ROW_SYNC] = 1;
     m->want[FPVOS_ROW_LICENCE] = 0;
+    m->want[FPVOS_ROW_FCC] = 0;
+    m->want[FPVOS_ROW_TONES] = 1;
     m->want[FPVOS_ROW_ALERT_LINK] = 1;
     m->side = 1;
     m->tab[1] = FPVOS_TAB_VIDEO;

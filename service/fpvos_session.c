@@ -504,16 +504,29 @@ static const char *end_text(int code) {
     }
 }
 
-/* The fpvOS UI's bind button: the receiver ended to pair, or to stop pairing */
+/* Whether an air unit was ever paired: join_pair_save() names it in the data directory's `pair` */
+static int paired(const char *assets) {
+    char path[360], line[64];
+    int found = 0;
+    snprintf(path, sizeof path, "%s/" TG_FPVOS_PAIR_FILE, assets);
+    FILE *f = fopen(path, "re");
+    while (f && !found && fgets(line, sizeof line, f)) found = !strncmp(line, "air ", 4);
+    if (f) fclose(f);
+    return found;
+}
+
+/* The fpvOS UI's bind button: the receiver ended to pair ('1'), to stop pairing ('0'), or as that took too long ('2') */
 static void pair_asked(int *pair) {
     char path[320];
+    (void)unsetenv("FPVOS_BIND_OVER");
     if (fpvos_run_file(path, sizeof path, TG_FPVOS_PAIR_FILE) != 0) return;
     FILE *f = fopen(path, "re");
     if (!f) return;
     const int c = fgetc(f);
     fclose(f);
     (void)unlink(path);
-    if (c == '0' || c == '1') *pair = c == '1';
+    if (c >= '0' && c <= '2') *pair = c == '1';
+    if (c == '2') (void)setenv("FPVOS_BIND_OVER", "1", 1);
 }
 
 /* DJI's arhome service holds gfx1, the layer the fpvOS HUD draws on: with that HUD it is stopped for the session
@@ -523,7 +536,7 @@ static int g_arhome_stopped;
 
 static void arhome_pause(void) {
     char line[64], v[PROP_VALUE_MAX] = "";
-    if (!fpvos_ui_wanted(fpvos_setting_text(TG_FPVOS_UI_KEY, line, sizeof line), TG_S2DSP_BOARD_N3)) return;
+    if (!fpvos_ui_wanted(fpvos_setting_text(TG_FPVOS_UI_KEY, line, sizeof line))) return;
     if (__system_property_get(TG_FPVOS_ARHOME_PROP, v) <= 0 || strcmp(v, "1")) return; /* not ours to start again */
     if (__system_property_get(TG_FPVOS_ARHOME_SVC, v) <= 0 || strcmp(v, "running")) return;
     if (__system_property_set(TG_FPVOS_ARHOME_PROP, "0") != 0) {
@@ -565,6 +578,13 @@ int cmd_session(int argc, char **argv) {
 #ifdef __linux__
     (void)prctl(PR_SET_CHILD_SUBREAPER, 1);
 #endif
+
+    /* The first time: with no air unit paired the fpvOS UI begins with its pairing window, which Bind or its end closes */
+    char line[128];
+    if (!pair && TG_S2DSP_TX_LIVE && !paired(assets) && fpvos_ui_wanted(setting(TG_FPVOS_UI_KEY, line, sizeof line))) {
+        printf("session: no air unit is paired yet: pairing\n");
+        pair = 1;
+    }
 
     char channel_file[320] = "";
     (void)left(); /* meant for an earlier one */

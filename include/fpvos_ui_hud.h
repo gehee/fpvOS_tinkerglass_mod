@@ -47,6 +47,7 @@ typedef struct {
     int pic_h;                       /* the picture's lines */
     int low_power;                   /* 1: the air unit says it transmits at its standby level */
     int camera_off;                  /* 1: the air unit has switched its camera off for the heat */
+    int air_fpvos;                   /* 1: the air unit runs fpvOS, which switches its camera off when it is too hot */
     int menu_awake;                  /* 1: the menu is open: before the first link the panels show only then */
     int debug;                       /* 1: Debug is on */
     int rec_stream;                  /* 1: what records is the camera's stream, not the screen */
@@ -57,7 +58,8 @@ typedef struct {
     int mcs;                   /* the MCS received, as labelled, -1..10; -99: none */
     int pic_w;                 /* the picture's columns */
     int range_blocks;                /* the link's range left, of twelve: fpvos_ui_hud_range() */
-    int frozen;                      /* 1: no picture for 400 ms on a link that was delivering them */
+    int pictures;                    /* 1: a picture has come on this link */
+    int frozen;                      /* 1: no picture for 400 ms on a link that was delivering them, lost or not */
     /* what the menu has switched */
     int pack_volts;                  /* 1: the large voltage is the whole pack's */
     int quiet_alert, quiet_rec, quiet_edge; /* 1: no battery warning, no REC, no edge glow */
@@ -139,6 +141,33 @@ static inline int fpvos_ui_hud_link_warn(const fpvos_ui_hud_data *d) {
     return d->range_blocks < 0 ? 0 : d->range_blocks <= 4 ? 2 : d->range_blocks <= 7 ? 1 : 0;
 }
 
+/* When that warning may show, as fpvOS (kestrel-gnd ui/link_warning.hpp, settle 3 s): a new link warns of nothing until
+ * 3 s after its first picture, or 10 s in without one; its rate starts low and climbs, so the range counts once it has
+ * been fine, or 15 s in. A lost link still warns for FPVOS_UI_HUD_LINK_HOLD_US: its frozen picture is the reason to look. */
+#define FPVOS_UI_HUD_LINK_HOLD_US 3000000u /* kBadgeHoldUs, kAircraftEvidenceUs */
+#define FPVOS_UI_HUD_DROP_US      1500000u /* kLinkDropHoldUs: and this much more before the panels say IDLE */
+
+typedef struct {
+    uint64_t up_us, picture_us; /* the link, and its first picture; 0: none */
+    int settled, range_settled;
+} fpvos_ui_hud_warning;
+
+/* `held`: the link is up, or was within the hold above. Returns 0 to 2. */
+static inline int fpvos_ui_hud_warning_step(fpvos_ui_hud_warning *s, const fpvos_ui_hud_data *d, int held, uint64_t now) {
+    if (!held) {
+        *s = (fpvos_ui_hud_warning){ 0 };
+        return 0;
+    }
+    fpvos_ui_hud_data range = *d;
+    range.frozen = 0;
+    if (!s->up_us) s->up_us = now ? now : 1u;
+    if (!s->picture_us && d->pictures) s->picture_us = now ? now : 1u;
+    if ((s->picture_us && now - s->picture_us >= 3000000u) || now - s->up_us >= 10000000u) s->settled = 1;
+    if (!s->settled) return 0;
+    if ((d->range_blocks >= 0 && !fpvos_ui_hud_link_warn(&range)) || now - s->up_us >= 15000000u) s->range_settled = 1;
+    return d->frozen ? 2 : s->range_settled ? fpvos_ui_hud_link_warn(&range) : 0;
+}
+
 /* fpvOS's FigureHold (kestrel-gnd ui/canopy_slots.cpp): a reading that changes all the time is shown for at least
  * this long. What changes the meaning of a figure (a new kind of reading, a warning) is shown at once. */
 #define FPVOS_UI_HUD_HOLD_US 250000u
@@ -183,6 +212,8 @@ typedef struct fpvos_ui_hud fpvos_ui_hud;
 /* fpvOS's pairing figure: rings closing on the aircraft, under the word of the idle screen, with its two lines.
  * `ph`: seconds since the pairing began; `locked`: seconds since it landed, negative while it has not. */
 void fpvos_ui_hud_lock(fpvos_ui_hud *h, uint32_t *px, int theme, float ph, float locked, const char *head, const char *sub);
+/* It draws nowhere else. */
+fpvos_area fpvos_ui_hud_lock_area(const fpvos_ui_hud *h, const char *head, const char *sub);
 
 /* The themes by name, in the order of the "Theme" setting; the menu shows the same ones */
 #define FPVOS_UI_HUD_THEME_NAMES { "KESTREL", "EMBER", "ICE", "MONO", "VIOLET" }
@@ -192,7 +223,7 @@ typedef struct { uint32_t text, data, accent, ground, quiet; } fpvos_ui_hud_them
 fpvos_ui_hud_theme_colours fpvos_ui_hud_theme_colours_of(int theme);
 /* [x0, x1) x [y0, y1) of px, straight alpha over what is there */
 void        fpvos_ui_hud_box(uint32_t *px, int x0, int y0, int x1, int y1, uint32_t rgb, float a);
-/* the width of `s` at `size` pixels: the nearest of 17..21, 23, 25 and 36 */
+/* the width of `s` at `size` pixels: the nearest of 15, 17..21, 23, 25, 30 and 36 */
 float       fpvos_ui_hud_advance(const fpvos_ui_hud *h, int size, const char *s);
 /* align: 0 from x, 1 centred on it, 2 ending at it; `base` is the baseline */
 void        fpvos_ui_hud_label(const fpvos_ui_hud *h, uint32_t *px, int size, float x, float base, int align, const char *s, uint32_t rgb, float a);
@@ -204,18 +235,22 @@ void        fpvos_ui_stats_page(fpvos_ui_hud *h, uint32_t *px, int theme, const 
 fpvos_ui_hud  *fpvos_ui_hud_open(const char *font_dir);
 void        fpvos_ui_hud_close(fpvos_ui_hud *h);
 const char *fpvos_ui_hud_theme_name(int theme);
-/* how the flight controller's OSD is drawn: the menu's "Flight controller OSD" values; 0 is off. `fonts` draws the
+/* how the flight controller's OSD is drawn: the menu's "Betaflight OSD" values; 0 is off. `fonts` draws the
  * letters and figures of the HD styles (NULL: Betaflight's). */
 enum { FPVOS_OSD_OFF, FPVOS_OSD_HD, FPVOS_OSD_HD_SMALL, FPVOS_OSD_CLASSIC, FPVOS_OSD_FPVOS };
 /* The flight controller's OSD with Betaflight's characters, its 53 x 20 cells over the whole panel, on top of what
- * `px` holds. With `h`, the HUD that was just drawn into `px`: a word of the OSD that would fall on one of its panels is
- * left out. NULL when the HUD is not on the screen. One thread only. */
-void        fpvos_ui_hud_osd(const fpvos_ui_hud *h, const fpvos_ui_hud *fonts, int style, uint32_t *px, const ar8030_osd_screen *o);
+ * `px` holds, the HUD's panels included. One thread only. */
+void        fpvos_ui_hud_osd(const fpvos_ui_hud *fonts, int style, uint32_t *px, const ar8030_osd_screen *o);
 /* A dark film (alpha 0..255) over the picture and under what `px` holds, and a word in the middle: the video starts anew. */
 void        fpvos_ui_hud_dim(const fpvos_ui_hud *h, uint32_t *px, int theme, unsigned alpha, const char *word);
 /* An X around a dot at the middle of the picture, on top of what `px` holds; with or without the HUD. */
 void        fpvos_ui_hud_crosshair(uint32_t *px);
 /* What the panels' spots show: the text of fpvOS's settings file (include/fpvos_layout.h), over the default. */
+/* The idle screen with nothing over it, solid, kept from one call to the next (NULL: no memory for it): what
+ * fpvos_ui_hud_backdrop() puts under a drawing at alpha 255. changed: the places that are not as they were, empty ones too. */
+const uint32_t *fpvos_ui_hud_scene(fpvos_ui_hud *h, int theme, int side, const char *head, const char *tail, fpvos_area changed[4]);
+/* 1: the last drawing had the glow of the link warning, along the top and bottom of the screen */
+int fpvos_ui_hud_glows(const fpvos_ui_hud *h);
 void        fpvos_ui_hud_layout(fpvos_ui_hud *h, const char *text);
 /* px is FPVOS_UI_HUD_W x FPVOS_UI_HUD_H, straight alpha; it is cleared first. `now_us` drives the animations (any clock that
  * only goes forward). Returns in how many microseconds it wants drawing again with the same values, because something
@@ -226,7 +261,7 @@ int         fpvos_ui_hud_draw(fpvos_ui_hud *h, uint32_t *px, const fpvos_ui_hud_
  * 2: the same, and the panels are also drawn past the screen's edges, so that moving them in from one opens no gap. */
 void        fpvos_ui_hud_layered(fpvos_ui_hud *h, int on);
 /* Copies the panels of the last drawing into `to` (FPVOS_PAN_STRIDE wide, FPVOS_UI_HUD_H rows), and says where they are. */
-void        fpvos_ui_hud_panels(const fpvos_ui_hud *h, uint32_t *to, fpvos_panels *out);
+void        fpvos_ui_hud_panels(fpvos_ui_hud *h, uint32_t *to, fpvos_panels *out);
 /* Where the panels sit: `up` and `inset` in percent of the screen (the panels never go lower than at 0), `scale` their
  * size in tenths. Cheap while unchanged; a change works the projection out anew. */
 void        fpvos_ui_hud_place(fpvos_ui_hud *h, int up, int inset, int scale);
@@ -237,6 +272,8 @@ void        fpvos_ui_hud_corner(fpvos_ui_hud *h, uint32_t *px, int theme, const 
  * the first one). side: -1 none, 0 or 1 the side whose menu panel is open, which the wordmark moves away from. */
 void        fpvos_ui_hud_backdrop(fpvos_ui_hud *h, uint32_t *px, int theme, unsigned alpha, int side, const char *head, const char *tail);
 /* The menu over what is in px; nothing while it is closed. Flat panels, as in fpvOS. */
+/* It draws nowhere else; empty while it draws nothing. */
+fpvos_area  fpvos_ui_hud_menu_area(const fpvos_ui_menu *m);
 void        fpvos_ui_hud_menu(fpvos_ui_hud *h, uint32_t *px, const fpvos_ui_menu *m, const fpvos_ui_menu_world *w, int theme);
 
 #endif /* FPVOS_UI_HUD_INCLUDED */
