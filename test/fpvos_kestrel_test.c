@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -49,6 +51,8 @@ int fpvos_video_overlay_show(fpvos_video_out *v, const uint32_t *argb) {
     ADD(g_wholes, 1);
     return 0;
 }
+int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb) { (void)v; (void)argb; return -1; } /* (AR is off here; the library's own test has it on) */
+int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer) { (void)v; (void)buffer; return -1; }
 int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, const fpvos_ink *dirty) {
     (void)v;
     fpvos_ink_copy(g_panel, argb, dirty);
@@ -238,6 +242,31 @@ static void *flight(void *arg) { /* the receiver's threads, while the UI draws *
     return NULL;
 }
 
+/* ---- the Companion's page (test/fpvos_companion_test.c has all it may send): a request on the mod's stream, its answer's text ---- */
+static const char *page_asks(uint32_t command, const char *text, int *status) {
+    static uint8_t b[36 + 4096];
+    struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "./fpvos/stream.sock" };
+    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof a) == 0);
+    const uint32_t n = (uint32_t)strlen(text);
+    memset(b, 0, 36);
+    memcpy(b, "OTRA", 4), b[6] = 1, memcpy(b + 12, &command, 4), memcpy(b + 20, &n, 4), memcpy(b + 36, text, n);
+    uint32_t c = ~0u;
+    for (uint32_t i = 0; i < 36u + n; i++) {
+        c ^= b[i];
+        for (int k = 0; k < 8; k++) c = c & 1u ? c >> 1 ^ 0xedb88320u : c >> 1;
+    }
+    c = ~c, memcpy(b + 32, &c, 4);
+    assert(send(fd, b, 36u + n, MSG_NOSIGNAL) == (ssize_t)(36u + n) && recv(fd, b, 36, MSG_WAITALL) == 36);
+    uint32_t got;
+    memcpy(&got, b + 20, 4);
+    assert(got >= 4 && got <= 4004 && recv(fd, b + 36, got, MSG_WAITALL) == (ssize_t)got);
+    close(fd);
+    b[36 + got] = 0;
+    memcpy(status, b + 36, 4);
+    return (const char *)b + 40;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 4);
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -249,6 +278,7 @@ int main(int argc, char **argv) {
     const char *const dev[2] = { FPVOS_INPUT_DIR TG_KEY_OK_DEV, FPVOS_INPUT_DIR TG_KEY_UP_DEV };
     for (int i = 0; i < 2; i++) assert(mkfifo(dev[i], 0600) == 0 && (g_dev[i] = open(dev[i], O_RDWR)) >= 0);
     fpvos_ui_video_prepare(".");
+    assert(setenv("TG_RUN_ROOT", ".", 1) == 0);
     const fpvos_ui_cfg cfg = { .video = (fpvos_video_out *)&g_panel, .data_dir = ".", .run_root = ".", .sample = sample, .act = act, .latency = latency };
     SET(g_pairing, 1);
     fpvos_ui *ui = fpvos_ui_start(&cfg);
@@ -354,6 +384,15 @@ int main(int argc, char **argv) {
            GET(g_acts[FPVOS_UI_DO_STOP]), GET(g_acts[FPVOS_UI_DO_RESTART]), GET(g_acts[FPVOS_UI_DO_RADIO]), GET(g_acts[FPVOS_UI_DO_PAIR]), GET(g_acts[FPVOS_UI_DO_SEARCH]));
     assert(GET(g_written) >= 5 && !GET(g_bad));
 
+    /* the Companion's page, with the receiver's threads at work: the HUD's layout read, changed and read back; nothing else is taken */
+    int status = -1;
+    assert(strstr(page_asks(203, "", &status), "\ncanopy_right_big: ") && status == 0);
+    assert(!strcmp(page_asks(204, "format: 1\ncanopy_right_big: altitude\nhud_inset: 6\n", &status), "OK") && status == 0);
+    const char *now_has = page_asks(203, "", &status);
+    assert(strstr(now_has, "\ncanopy_right_big: altitude\n") && strstr(now_has, "\nhud_inset: 6\n") && status == 0);
+    printf("the page was refused a setting of the radio: %s\n", page_asks(204, "tx_power: 30\n", &status));
+    assert(status == -1);
+
     /* arming closes the menu; the link goes and comes back in flight */
     press(TG_KEY_OK_CODE);
     usleep(100000);
@@ -386,6 +425,8 @@ int main(int argc, char **argv) {
     ui = fpvos_ui_start(&cfg);
     assert(ui);
     until(&g_wholes, 1, 5000);
+    usleep(300000);
+    assert(strstr(page_asks(203, "", &status), "\ncanopy_right_big: altitude\n")); /* the page's change as well */
 
     SET(g_linked, 0), SET(g_acts[FPVOS_UI_DO_RESTART], 0);
     usleep(400000);

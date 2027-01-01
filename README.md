@@ -104,6 +104,9 @@ cd /path/to/tinkerglass
 To record by itself from arming to disarming, turn on DJI's setting for that and keep **Low power while disarmed** on. DJI's
 **Camera View Recording** has to be on for any recording. Files have 50 pictures a second at most.
 
+The HUD's layout can also be set from a computer, in Chrome or Edge: start FPVOS, connect the goggles over USB, and press **DJI Goggles 3** on
+the fpvOS Companion's page. It needs TinkerGlass's USB mode, as TinkerGlass's own page does, and both pages can be open.
+
 ## Options
 
 In fpvOS's own menu, or under **More > tinkerglass > Mods > fpvOS**: it is the same setting in both. They take effect at once, also during a session. The defaults are a good start; the ones

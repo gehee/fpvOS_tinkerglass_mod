@@ -511,6 +511,7 @@ static int ui_osd_armed(const ar8030_osd_screen *o) {
 int fpvos_ui_armed(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) : -1; }
 
 int fpvos_ui_lead_tight(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->tight, __ATOMIC_RELAXED) : 0; }
+int fpvos_ui_ar(const fpvos_ui *ui) { (void)ui; return -1; }
 
 static fpvos_ui_menu_world ui_world(const fpvos_ui *ui, uint64_t now) {
     static uint8_t ch[FPVOS_NCH];

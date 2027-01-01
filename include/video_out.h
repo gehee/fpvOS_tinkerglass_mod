@@ -59,6 +59,11 @@ int fpvos_video_overlay_open(fpvos_video_out *v);
 int fpvos_video_overlay_show(fpvos_video_out *v, const uint32_t *argb);
 /* The same, where argb differs from the picture given last only within `dirty`: only that is copied. */
 int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, const fpvos_ink *dirty);
+/* The same layer drawn in by the caller itself, a picture for each of the video's: its next buffer and that one's number, which is always the same
+ * one's (-1: no layer), and, once all of it is drawn, to the screen at the next refresh. Never at the same time as the ones above, and the first of
+ * those after it is of the whole picture. */
+int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb);
+int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer);
 
 /* Submit one Annex-B Access Unit (H.265/H.264 NAL units with 00 00 00 01). */
 int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uint64_t pts_us);

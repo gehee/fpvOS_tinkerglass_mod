@@ -33,6 +33,7 @@
 #include "fpvos_beep.h"
 #include "fpvos_bind.h"
 #include "fpvos_channels.h"
+#include "fpvos_companion.h"
 #include "fpvos_layers.h"
 #include "fpvos_picture.h"
 #include "fpvos_session.h"
@@ -77,6 +78,7 @@ struct fpvos_ui {
     int done, gone;   /* atomic: stop asked for; it cannot go on */
     int alerts_off;   /* atomic: bit FPVOS_TONE_* */
     int fc_armed;     /* atomic. -1: nothing says */
+    int ar_ask;       /* atomic: fpvos_ui_ar() */
     uint64_t osd_us;  /* atomic: when the air unit's last OSD screen came */
     kg_goggles *kg;   /* atomic: open, for the receiver's threads */
     fpvos_srec *srec; /* the camera stream recorder */
@@ -310,6 +312,7 @@ int fpvos_ui_quiet(const fpvos_ui *ui, int tone) {
 }
 int fpvos_ui_armed(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->fc_armed, __ATOMIC_RELAXED) : -1; }
 int fpvos_ui_lead_tight(const fpvos_ui *ui) { (void)ui; return 0; }
+int fpvos_ui_ar(const fpvos_ui *ui) { return ui ? __atomic_load_n(&ui->ar_ask, __ATOMIC_RELAXED) : -1; }
 int fpvos_ui_gone(const fpvos_ui *ui) { return !ui || __atomic_load_n(&ui->gone, __ATOMIC_ACQUIRE); }
 
 int fpvos_ui_picture_size(const char *data_dir) {
@@ -406,6 +409,10 @@ static void ui_send(fpvos_ui *ui, const fpvos_ui_menu_act *a) {
 }
 
 static void on_air(void *ctx, uint8_t command, int32_t value) {
+    if (command == AR8030_CMD_AR) { /* not a setting: the receiver's own thread has it asked for */
+        __atomic_store_n(&((fpvos_ui *)ctx)->ar_ask, value != 0, __ATOMIC_RELAXED);
+        return;
+    }
     fpvos_ui_menu_act a = { .type = FPVOS_ACT_SEND, .cmd = command, .len = 4 };
     for (int i = 0; i < 4; i++) a.data[i] = (uint8_t)((uint32_t)value >> 8 * i);
     if (command == k_fpvos_set[FPVOS_SET_FOCUS].cmd) a.data[0] = 0, a.data[1] = (uint8_t)value;
@@ -502,6 +509,10 @@ static void on_present(void *ctx, const uint32_t *argb, const kg_rect *changed, 
     ui->sent_us = ui_now_us() - t0 + 1u;
 }
 
+/* AR draws the layer itself, from the library's thread for it. It asks for none while on_present() runs */
+static int on_layer(void *ctx, uint32_t **argb) { return fpvos_video_overlay_buffer(((fpvos_ui *)ctx)->cfg.video, argb); }
+static void on_layer_show(void *ctx, int buffer) { (void)fpvos_video_overlay_flip(((fpvos_ui *)ctx)->cfg.video, buffer); }
+
 /* This thread's time on a CPU: a drawing that took much longer waited for one */
 static uint64_t ui_cpu_us(void) {
     struct timespec t = { 0 };
@@ -560,6 +571,7 @@ static void tell_air(fpvos_ui *ui) {
         .focus = a->focus, .dnr = a->dnr, .power_mw = a->power, .power_dbm = a->dbm, .low_power = a->low_power == 1,
         .camera_hot = a->camera_off == 1, .temperature_c = a->temp_c == AR8030_NO_TEMP ? -100 : a->temp_c,
         .standby_known = a->low_setting >= 0, .standby = a->low_setting == 1, .camera_lead = atof(a->camlock) > 0.0,
+        .takes_ar = (a->flags & FPVOS_UI_AIR_AR) != 0,
     };
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++)
         if (a->flags & k[i].flag) t.features |= k[i].feature;
@@ -804,7 +816,8 @@ static void ui_follow(fpvos_ui *ui, const kg_goggles_state *s, uint64_t now) {
 static kg_goggles *ui_open(fpvos_ui *ui) {
     static const int mcs[] = { -1, 8, 6, 5, 3, 0 }; /* the page's options */
     int mhz[FPVOS_NCH], w, h;
-    char settings[384], why[160] = "";
+    char settings[384], companion[256], why[160] = "";
+    const int meets = fpvos_companion_dir(ui->cfg.run_root, companion, sizeof companion) == 0;
     for (int i = 0; i < FPVOS_NCH; i++) mhz[i] = FPVOS_CH[i].mhz;
     snprintf(settings, sizeof settings, "%s/" UI_SETTINGS, ui->cfg.data_dir);
     fpvos_picture_dims(FPVOS_INK_W, FPVOS_INK_H, ui->picture_pct, &w, &h);
@@ -813,7 +826,9 @@ static kg_goggles *ui_open(fpvos_ui *ui) {
         .assets = ui->assets, .settings = settings, .width = w, .height = h, .picture_size = ui->picture_pct, .recordings = TG_FPVOS_CARD_MEDIA_DIR,
         .channels = mhz, .channel_count = FPVOS_NCH, .mcs = mcs, .mcs_count = (int)(sizeof mcs / sizeof mcs[0]), .screen_hz = 100,
         .restarted = getenv("FPVOS_RESTARTED") != NULL, .ctx = ui,
+        .configurator = meets ? companion : NULL,
         .present = on_present, .air = on_air, .video_mode = on_video_mode, .ask = on_ask, .tone = on_tone,
+        .layer_begin = ui->picture_pct == 100 ? on_layer : NULL, .layer_show = on_layer_show, /* (the layer is the library's picture only then) */
     };
     const uint64_t t0 = ui_now_us();
     kg_goggles *kg = kg_goggles_open(&c, why, sizeof why);
@@ -831,6 +846,7 @@ static void *ui_thread(void *arg) {
     kg_goggles *kg = ui_open(ui);
     ui->picture_want = ui->picture_pct;
     __atomic_store_n(&ui->kg, kg, __ATOMIC_RELEASE);
+    fpvos_companion *companion = kg ? fpvos_companion_start(ui->cfg.run_root, kg_goggles_version()) : NULL;
     if (!kg) __atomic_store_n(&ui->gone, 1, __ATOMIC_RELEASE);
 
     while (kg && !__atomic_load_n(&ui->done, __ATOMIC_ACQUIRE) && !__atomic_load_n(&ui->gone, __ATOMIC_RELAXED)) {
@@ -867,6 +883,7 @@ static void *ui_thread(void *arg) {
         ui_claim(ui, &s);
         ui_follow(ui, &s, now);
     }
+    fpvos_companion_stop(companion);
     /* DJI's UI is shown if ours gave up */
     if (__atomic_load_n(&ui->gone, __ATOMIC_ACQUIRE)) fpvos_video_show_ui(ui->cfg.video, FPVOS_UI_SHOWN);
     fpvos_video_claim_keys(ui->cfg.video, FPVOS_KEYS_NONE);
@@ -896,7 +913,7 @@ fpvos_ui *fpvos_ui_start(const fpvos_ui_cfg *cfg) {
     pthread_mutex_init(&ui->mu, NULL);
     ui_parser_reset(ui);
     ui->air = ui->parser.air;
-    ui->fc_armed = ui->pct = -1;
+    ui->fc_armed = ui->pct = ui->ar_ask = -1;
     ui->temp = AR8030_NO_TEMP;
     ui->px = calloc((size_t)FPVOS_INK_W * FPVOS_INK_H, 4u);
     if (fpvos_asset_dir(UI_ASSET, ui->assets, sizeof ui->assets) != 0) {

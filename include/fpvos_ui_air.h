@@ -52,6 +52,7 @@
 #define FPVOS_UI_AIR_PWR400      0x10u
 #define FPVOS_UI_AIR_MAXEXP      0x20u
 #define FPVOS_UI_AIR_ANTIFLICKER 0x40u
+#define FPVOS_UI_AIR_AR          0x80u /* command 0x47 */
 
 /* Feature bits of its version message */
 #define FPVOS_UI_FEAT_CAM_IMU    0x04u /* the camera's IMU samples come with the pictures */

@@ -294,6 +294,7 @@ typedef struct {
     uint16_t         strip_picture;
     uint32_t         lead_sent;     /* the last request to its camera */
     int              lead_holds;    /* it was asked to hold it */
+    int              ar_sent;       /* it was told to ask the flight controller for AR */
     int              turn;          /* the picture is to be turned: the video mode has to be sent again */
     int              armed;         /* 1: the flight controller is, as far as the air unit's power tells */
     char             vtx[96];       /* what run/fpvos/vtx says */
@@ -1228,6 +1229,24 @@ static void join_lead(join_ctx *c, int linked) {
     c->lead_sent = seq;
     if ((period != 0u) != c->lead_holds) printf("join: camera: %s\n", period ? "asking the air unit to hold it to this screen" : "letting it go");
     c->lead_holds = period != 0u;
+}
+
+/* AR, once a second in a session: whether the air unit asks the flight controller for it. It does not at its start */
+static void join_ar(join_ctx *c, int linked) {
+    const int want = fpvos_ui_ar(c->ui);
+    if (!linked || !c->live_tx) {
+        c->ar_sent = 0;
+        return;
+    }
+    if (want < 0 || want == c->ar_sent) return;
+    const uint8_t on = (uint8_t)want;
+    pthread_mutex_lock(&c->s_mu);
+    const int busy = c->link.set_left != 0u;
+    if (!busy) fpvos_link_ask_set(&c->link, AR8030_CMD_AR, &on, 1u);
+    pthread_mutex_unlock(&c->s_mu);
+    if (busy) return;
+    c->ar_sent = want;
+    printf("join: AR: the air unit %s the flight controller\n", want ? "is to ask" : "stops asking");
 }
 
 /* "Max MCS" and "Link profile": the modem takes them up as the link runs */
@@ -2573,6 +2592,7 @@ static void *join_ctl_worker(void *arg) {
                 if (c->vout) join_strips(c, linked, now); /* before the settings, which take a second each: the decoders wait for it */
                 join_air_set(c, ours);
                 if (c->vout) join_lead(c, linked);
+                join_ar(c, linked);
             } else if (getenv("FPVOS_AIR")) { /* bench: the settings' width and power also without a session */
                 join_width_setting(c);
                 join_air(c, 1, now);
@@ -2920,7 +2940,7 @@ static void join_link_new(join_ctx *c, const join_ctx *fresh, const uint8_t grou
     AS_NEW(burst_head); AS_NEW(burst_bend); AS_NEW(burst_us); AS_NEW(gap); AS_NEW(falls_kept); AS_NEW(falls_due); AS_NEW(heard_n); AS_NEW(heard_us);
     AS_NEW(on_air); AS_NEW(hops); AS_NEW(place); AS_NEW(beacons); AS_NEW(mac_pkts); AS_NEW(aus_seen); AS_NEW(aus_us);
     AS_NEW(air); AS_NEW(armed); AS_NEW(turn); AS_NEW(mode_step); AS_NEW(mode_anew); AS_NEW(level); AS_NEW(level_us);
-    AS_NEW(strips_most); AS_NEW(strips_seen); AS_NEW(strips_asked_us); AS_NEW(strips_step); AS_NEW(gate_anew); AS_NEW(lead_sent); AS_NEW(lead_holds);
+    AS_NEW(strips_most); AS_NEW(strips_seen); AS_NEW(strips_asked_us); AS_NEW(strips_step); AS_NEW(gate_anew); AS_NEW(lead_sent); AS_NEW(lead_holds); AS_NEW(ar_sent);
     c->set.known = 0; /* what it was told stays, as over a new start (join_told()) */
     c->set.infos = 0u;
     c->gate.since_us = 0u; /* the decoders that are open stay */

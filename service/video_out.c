@@ -455,6 +455,20 @@ int fpvos_video_overlay_show_dirty(fpvos_video_out *v, const uint32_t *argb, con
     return overlay_push(v, argb, dirty);
 }
 
+int fpvos_video_overlay_buffer(fpvos_video_out *v, uint32_t **argb) {
+    if (!v || v->over_plane < 0) return -1;
+    *argb = v->over_va[v->over_next];
+    return v->over_next;
+}
+
+int fpvos_video_overlay_flip(fpvos_video_out *v, int buffer) {
+    if (!v || v->over_plane < 0 || buffer != v->over_next) return -1;
+    v->over_next = (buffer + 1) % N_OVER_BUFS;
+    fpvos_ink_full(&v->over_stale[buffer]);
+    if (H.mem_sync && H.mem_sync(PTR(v->over[buffer], FRM_MEM), 1) != 0) return -1;
+    return H.push_frame(v->disp, v->over_plane, v->over[buffer]) == 0 ? 0 : -1;
+}
+
 static void gui_hide_end(int fd) {
     if (fd < 0) return;
     const char *run_root = getenv("TG_RUN_ROOT");

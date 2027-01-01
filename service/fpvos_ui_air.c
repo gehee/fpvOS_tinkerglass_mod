@@ -177,6 +177,7 @@ static void take_info(fpvos_ui_parser *p) {
     } flags[] = {
         { "864p144", FPVOS_UI_AIR_864P144 }, { "1080p120", FPVOS_UI_AIR_1080P120 }, { "720p90", FPVOS_UI_AIR_720P90 }, { "50fps", FPVOS_UI_AIR_50FPS },
         { "pwr400", FPVOS_UI_AIR_PWR400 },   { "maxexp", FPVOS_UI_AIR_MAXEXP },     { "antiflicker", FPVOS_UI_AIR_ANTIFLICKER },
+        { "ar", FPVOS_UI_AIR_AR },
     };
     fpvos_ui_air *a = &p->air;
     const char *s = p->info, *end = s + p->info_len, *v;
